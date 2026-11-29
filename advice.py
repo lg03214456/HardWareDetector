@@ -1,0 +1,129 @@
+"""
+改善建議：依目前的電腦狀態，給出具體可以做的事。
+
+【規則怎麼運作】
+  每條規則檢查一種狀況，成立就產生一則建議：
+    level  "warn"（需要注意，紅色）或 "tip"（建議，黃色）
+    title  一句話說明問題
+    why    為什麼會出現這則建議（附實際數字）
+    steps  可以怎麼做（一步一步）
+  小晶只提供建議，不會自動幫你關程式或改任何設定。
+  想改門檻或內容，直接改下面的數字和文字即可。
+"""
+import time
+
+import psutil
+
+# 門檻
+MEM_HIGH = 85          # 記憶體 % 以上算偏高
+MEM_SMALL_GB = 8.5     # 總記憶體小於這個值，又經常偏高 → 建議加記憶體
+CPU_HIGH = 80          # 最近 1 分鐘平均 CPU % 以上算偏高
+DISK_FULL = 90         # 磁碟使用 % 以上
+TEMP_HOT = 80          # CPU 溫度 °C 以上
+UPTIME_DAYS = 7        # 連續開機幾天以上建議重開機
+BATTERY_HEALTH = 80    # 電池健康度 % 以下
+
+BROWSERS = ("chrome", "msedge", "firefox", "opera", "brave", "vivaldi")
+
+
+def _gb(n):
+    return n / 1024 ** 3
+
+
+def _size(n):
+    return f"{_gb(n):.1f} GB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.0f} MB"
+
+
+def build(s, monitor, errlog=None, battery_health=None):
+    """回傳建議清單（最重要的排前面）"""
+    out = []
+    top_mem, top_cpu = s.get("top_mem") or [], s.get("top_cpu") or []
+
+    # ---- 記憶體偏高
+    if s["mem"] >= MEM_HIGH:
+        names = "、".join(f"{n}（{_size(v)}）" for n, v in top_mem[:3])
+        steps = [f"最佔記憶體的是：{names}" if names else "點「排行」分頁看哪個程式最佔記憶體",
+                 "關掉現在沒在用的程式"]
+        if top_mem and top_mem[0][0].lower() in BROWSERS:
+            steps.append("瀏覽器分頁很吃記憶體：關掉不用的分頁，或在瀏覽器設定開啟「記憶體節省 / 效率模式」")
+        steps.append("還是很高的話，存好檔案後重新開機")
+        out.append(dict(level="warn", title=f"記憶體用了 {s['mem']:.0f}%，偏高",
+                        why=f"已用 {_gb(s['mem_used']):.1f} / {_gb(s['mem_total']):.1f} GB，"
+                            "記憶體不夠時電腦會開始變慢、卡頓。", steps=steps))
+
+    # ---- 記憶體太小（經常偏高）
+    if _gb(s["mem_total"]) < MEM_SMALL_GB and monitor.avg_mem(600) >= MEM_HIGH:
+        out.append(dict(level="tip", title="記憶體容量可能不太夠",
+                        why=f"這台只有 {_gb(s['mem_total']):.0f} GB，最近 10 分鐘平均都在 {MEM_HIGH}% 以上。",
+                        steps=["同時開的程式和分頁少一點",
+                               "如果電腦可以擴充，加到 16 GB 會順很多（可以用「產生完整硬體報告」看有幾個空插槽）"]))
+
+    # ---- CPU 偏高
+    cpu_avg = monitor.avg_cpu(60)
+    if cpu_avg >= CPU_HIGH:
+        who = f"「{top_cpu[0][0]}」（{top_cpu[0][1]:.0f}%）" if top_cpu else "某個程式"
+        out.append(dict(level="warn", title=f"CPU 最近 1 分鐘平均 {cpu_avg:.0f}%",
+                        why=f"目前最吃 CPU 的是 {who}。CPU 一直滿載會讓電腦變慢、變熱、耗電。",
+                        steps=["如果是你正在用的程式（例如轉檔、遊戲、編譯），等它做完就好",
+                               "如果不認得這個程式，或它不該這麼忙：按 Ctrl+Shift+Esc 打開工作管理員，結束它",
+                               "經常這樣的話，可以掃毒確認沒有不明程式在背景執行"]))
+
+    # ---- 溫度
+    t = s.get("temp")
+    if t is not None and t >= TEMP_HOT:
+        out.append(dict(level="warn", title=f"CPU 溫度 {t:.0f}°C，偏高",
+                        why="長時間高溫會降速（變慢），也會縮短零件壽命。",
+                        steps=["確認出風口沒有被擋住；筆電不要放在床上或棉被上",
+                               "筆電可以墊高或用散熱墊",
+                               "桌機可以清一下風扇和散熱片的灰塵"]))
+
+    # ---- 磁碟快滿
+    for m, pct, free, removable in s.get("disks") or []:
+        if pct >= DISK_FULL and not removable:
+            steps = ["清空資源回收筒",
+                     "Windows「設定 → 系統 → 儲存空間」→「暫存檔案」，勾選後移除",
+                     "把大型影片、照片、安裝檔搬到外接硬碟或雲端"]
+            if m.upper().startswith("C"):
+                steps.insert(1, "開啟「儲存空間感知」讓 Windows 自動清理暫存檔")
+            out.append(dict(level="warn", title=f"{m} 只剩 {free} GB（用了 {pct:.0f}%）",
+                            why="系統碟空間不足時，更新會失敗、電腦也會變慢。", steps=steps))
+
+    # ---- 錯誤紀錄
+    if errlog:
+        kinds = {}
+        for _, w in errlog:
+            kinds[w] = kinds.get(w, 0) + 1
+        disk_err = any("硬碟" in k for k in kinds)
+        steps = []
+        if disk_err:
+            steps.append("硬碟有錯誤紀錄：先把重要資料備份到別的地方")
+            steps.append("用「產生完整硬體報告」看硬碟健康狀態")
+        if any("藍屏" in k for k in kinds):
+            steps.append("更新顯示卡和晶片組驅動程式、執行 Windows Update")
+        if any("關機" in k or "斷電" in k for k in kinds):
+            steps.append("如果不是你自己強制關機或停電，檢查電源線、延長線；筆電注意電池")
+        out.append(dict(level="warn" if disk_err else "tip",
+                        title="最近 7 天有異常紀錄：" + "、".join(f"{k} {v} 次" for k, v in kinds.items()),
+                        why="偶爾一次通常沒關係；經常發生代表硬體或驅動可能有問題。", steps=steps))
+
+    # ---- 電池
+    if battery_health is not None and battery_health < BATTERY_HEALTH:
+        out.append(dict(level="tip", title=f"電池健康度剩 {battery_health:.0f}%",
+                        why="電池老化後續航會變短，屬於正常耗損。",
+                        steps=["長時間插電使用時，可以在筆電廠商的軟體裡開啟「充電上限 80%」之類的保護模式",
+                               "續航明顯不夠用時，可以考慮更換電池"]))
+
+    # ---- 很久沒重開機
+    days = (time.time() - psutil.boot_time()) / 86400
+    if days >= UPTIME_DAYS:
+        out.append(dict(level="tip", title=f"已經連續開機 {days:.0f} 天",
+                        why="長時間不重開機，記憶體裡會累積殘留的資料，有些更新也要重開機才會生效。",
+                        steps=["找個空檔存好檔案，重新開機一次"]))
+
+    # ---- 網路
+    if not s.get("online", True):
+        out.append(dict(level="warn", title="網路目前連不上",
+                        why="小晶連不到外部網站。",
+                        steps=["確認 Wi-Fi 或網路線有接好", "重新開啟數據機 / 路由器",
+                               "其他裝置也連不上的話，可能是網路業者的問題"]))
+    return out
