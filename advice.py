@@ -34,7 +34,21 @@ def _size(n):
     return f"{_gb(n):.1f} GB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.0f} MB"
 
 
-def build(s, monitor, errlog=None, battery_health=None):
+SECURITY_STEPS = {
+    "firewall": ["按 Windows 鍵搜尋「Windows 安全性」→「防火牆與網路保護」",
+                 "把顯示「關閉」的網路打開（如果你有安裝其他防護軟體，它可能會接管防火牆）"],
+    "antivirus": ["按 Windows 鍵搜尋「Windows 安全性」→「病毒與威脅防護」",
+                  "確認「即時保護」是開著的；有安裝其他防毒軟體的話，打開它確認有在運作"],
+    "signature": ["「Windows 安全性」→「病毒與威脅防護」→「防護更新」→「檢查更新」",
+                  "確認電腦有連上網路，Windows Update 沒有被暫停"],
+    "scan": ["「Windows 安全性」→「病毒與威脅防護」→「快速掃描」，大約幾分鐘"],
+    "update": ["「設定」→「Windows Update」→「檢查更新」", "如果有暫停更新，記得恢復"],
+    "reboot": ["存好檔案後，選「重新啟動」（不是關機），更新才會完成"],
+    "uac": ["按 Windows 鍵搜尋「變更使用者帳戶控制設定」", "把滑桿調回預設的第二格，可以擋下程式偷偷取得系統權限"],
+}
+
+
+def build(s, monitor, errlog=None, battery_health=None, security=None):
     """回傳建議清單（最重要的排前面）"""
     out = []
     top_mem, top_cpu = s.get("top_mem") or [], s.get("top_cpu") or []
@@ -119,6 +133,15 @@ def build(s, monitor, errlog=None, battery_health=None):
         out.append(dict(level="tip", title=f"已經連續開機 {days:.0f} 天",
                         why="長時間不重開機，記憶體裡會累積殘留的資料，有些更新也要重開機才會生效。",
                         steps=["找個空檔存好檔案，重新開機一次"]))
+
+    # ---- 資安
+    for c in security or []:
+        if c.get("ok") is False:
+            serious = c["key"] in ("firewall", "antivirus", "uac")
+            out.append(dict(level="warn" if serious else "tip", title=f"資安：{c['name']} — {c['detail']}",
+                            why="防護沒開或太久沒更新，中毒或被入侵的風險會變高。" if serious
+                            else "保持更新可以修補已知的安全漏洞。",
+                            steps=SECURITY_STEPS.get(c["key"], ["打開「Windows 安全性」檢查這一項"])))
 
     # ---- 網路
     if not s.get("online", True):

@@ -6,3 +6,4 @@ pet_error.log
 settings.json
 *.bak*
 Claude outputs/
+security_baseline.json

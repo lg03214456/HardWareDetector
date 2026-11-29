@@ -30,7 +30,7 @@ from functools import lru_cache
 from PIL import Image, ImageDraw, ImageOps
 
 STATES = ["stand", "walk", "run", "pant", "yawn", "sleep", "happy", "worried", "wave"]
-PROPS = [None, "magnify", "disk", "usb", "question", "headphones", "mic"]
+PROPS = [None, "magnify", "disk", "usb", "question", "headphones", "mic", "shield"]
 FRAMES = 4
 CHARACTERS = {"xiaojing": "小晶", "doudou": "豆豆"}
 # 角色在視窗裡的相對大小（人物比寵物高一點）
@@ -151,6 +151,15 @@ def _prop(c, prop, hand, body, head, p):
         c.L([(hx_, hy_), (lx - 3, ly + 3)], (120, 80, 50, 255), 2.6)
         c.E(lx, ly, 5.5, 5.5, (205, 235, 255, 255), OUT, 1.8)
         c.A(lx - 1, ly - 1, 3, 3, 200, 260, WHITE, 1.2)
+    elif prop == "shield":  # 資安提醒：舉起盾牌
+        x, y = hx_ + 3, hy_ - 6
+        pts = [(x - 7, y - 8), (x + 7, y - 8), (x + 7, y + 1), (x, y + 9), (x - 7, y + 1)]
+        c.P(pts, (80, 140, 230, 255), OUT, 1.6)
+        c.P([(x - 4.5, y - 5.5), (x + 4.5, y - 5.5), (x + 4.5, y + 0.5), (x, y + 6), (x - 4.5, y + 0.5)],
+            (130, 185, 250, 255))
+        c.L([(x - 3, y - 1), (x - 0.5, y + 1.8), (x + 3.5, y - 3.5)], WHITE, 1.6)
+        if p % 2:
+            _sparkle(c, x + 9, y - 9, 2)
     elif prop == "disk":
         bx_, by_ = body
         c.R(bx_ - 9, by_ - 6, bx_ + 9, by_ + 6, 1.5, (160, 168, 185, 255), OUT, 1.6)
@@ -354,7 +363,7 @@ def _draw_xiaojing(state, phase, sweat, blink, glow, size, prop=None):
         _sparkle(c, hx - 25, hy - 14 + (p % 2) * 2, 3 + (p % 2))
         _sparkle(c, hx + 30, hy + 2, 2 + ((p + 1) % 2))
 
-    if prop in ("magnify", "mic", "usb"):
+    if prop in ("magnify", "mic", "usb", "shield"):
         hand = (bx + 18, by - 14) if state == "happy" else (bx + 13, by + 6)
         _prop(c, prop, hand, (bx, by), (hx, hy, hy - 26, 27), p)
     elif prop in ("headphones", "question"):
@@ -498,7 +507,7 @@ def sprite_sheet(path, character="xiaojing", size=110):
     rows = [(st, False, 0, None) for st in STATES] + [
         ("run", True, 2, None), ("stand", False, 0, "magnify"), ("run", False, 1, "disk"),
         ("happy", False, 0, "usb"), ("happy", False, 0, "headphones"), ("happy", False, 0, "mic"),
-        ("worried", False, 0, "question")]
+        ("worried", False, 0, "question"), ("stand", False, 0, "shield")]
     sheet = Image.new("RGB", (size * FRAMES, size * len(rows)), (255, 255, 255))
     for r, (st, sw, gl, pr) in enumerate(rows):
         for f in range(FRAMES):

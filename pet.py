@@ -31,6 +31,7 @@ import dialogue
 import disktest
 from critter import CHARACTERS, CritterArt, FRAMES
 from pals import PalsLink
+from security import SecurityMonitor
 from monitor import Monitor, check_error_log, fmt_bytes, fmt_speed, gb, tcp_latency
 
 IS_WIN = platform.system() == "Windows"
@@ -48,8 +49,8 @@ SIZES = {"小": 100, "中": 130, "大": 170}
 MEET_LEVELS = {"少": (120, 0.9), "普通": (45, 1.1), "多": (20, 1.4)}
 DEFAULTS = {"size": 130, "wander": True, "topmost": True, "x": None, "y": None, "character": "xiaojing",
             "meet": "普通", "same_app_min": 45}
-TABS = [("overview", "總覽"), ("advice", "建議"), ("rank", "排行"), ("disk", "硬碟"), ("log", "紀錄"),
-        ("device", "裝置")]
+TABS = [("overview", "總覽"), ("advice", "建議"), ("security", "資安"), ("rank", "排行"), ("disk", "硬碟"),
+        ("log", "紀錄"), ("device", "裝置")]
 
 # pythonw 沒有主控台，把錯誤寫進記錄檔方便除錯
 if sys.stderr is None or not hasattr(sys.stderr, "write"):
@@ -291,12 +292,14 @@ class InfoCard:
         p, s = self.pet, self.pet.monitor.snapshot()
         log = p.monitor.device_log
         if self.tab == "advice":
-            self.advice_items = advice.build(s, p.monitor, p.errlog, p.battery_health)
+            self.advice_items = advice.build(s, p.monitor, p.errlog, p.battery_health, p.security.checks)
         version = {
             "overview": "o", "rank": "r",
             "advice": tuple(a["title"] for a in getattr(self, "advice_items", [])),
             "disk": (tuple(s["disks"]), p.speedtest_drive, tuple(sorted(p.speed_results.items()))),
             "log": (p.errlog_checked, p.errlog_running),
+            "security": (p.security.checked_at, p.security.running, len(p.security.changes),
+                         p.security.changes[0] if p.security.changes else None, p.security.learning),
             "device": (tuple(s["usb"]), tuple(s["audio"]), len(log), log[0] if log else None),
         }[self.tab]
         if version != self.built_version:
@@ -358,6 +361,56 @@ class InfoCard:
             self.label(self.body, f"……還有 {len(items) - 5} 則，先處理上面的吧", MUTED, 9, row=r, column=0)
             r += 1
         self.label(self.body, "小晶只提供建議，不會自動幫你關程式或改設定", "#6b7387", 8, row=r, column=0, pady=(4, 0))
+
+    # 資安
+    def build_security(self, s):
+        sec, p = self.pet.security, self.pet
+        if not IS_WIN:
+            self.label(self.body, "資安檢查只支援 Windows", row=0, column=0)
+            return
+        r = 0
+        self.label(self.body, "基本防護", ACCENT, 10, True, row=r, column=0, columnspan=3)
+        r += 1
+        if sec.running and not sec.checks:
+            self.label(self.body, "檢查中，請稍候……", MUTED, 9, row=r, column=0, columnspan=3)
+            r += 1
+        elif not sec.checks:
+            self.label(self.body, "還沒檢查過", MUTED, 9, row=r, column=0, columnspan=3)
+            r += 1
+        for c in sec.checks:
+            icon, color = {True: ("✔", "#4ade80"), False: ("✘", "#f87171")}.get(c["ok"], ("–", MUTED))
+            self.label(self.body, f"{icon} {c['name']}", color, 9, True, row=r, column=0, padx=(0, 10))
+            self.label(self.body, c["detail"], "white", 9, row=r, column=1, columnspan=2)
+            r += 1
+        self.label(self.body, "變化監控", ACCENT, 10, True, row=r, column=0, columnspan=3, pady=(8, 0))
+        r += 1
+        if sec.learning:
+            left = int((sec.base["created"] + 1800 - time.time()) / 60) + 1
+            self.label(self.body, f"學習中（還要約 {left} 分鐘）：先記住目前的開機程式和連網程式，\n學完之後有新東西出現才會通知你。",
+                       MUTED, 9, row=r, column=0, columnspan=3)
+            r += 1
+        if not sec.net_ok:
+            self.label(self.body, "讀不到網路連線資訊（可能需要系統管理員權限）", MUTED, 8, row=r, column=0, columnspan=3)
+            r += 1
+        if not sec.changes and not sec.learning:
+            self.label(self.body, "✔ 沒有發現新的開機程式、連網程式或開放連線埠", "#4ade80", 9, row=r, column=0,
+                       columnspan=3)
+            r += 1
+        for t, text in sec.changes[:6]:
+            self.label(self.body, t, MUTED, 9, row=r, column=0, padx=(0, 8))
+            self.label(self.body, short(text, 30), "white", 9, row=r, column=1, columnspan=2)
+            r += 1
+        bar = tk.Frame(self.body, bg=CARD_BG)
+        bar.grid(row=r, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        for text, cmd in (("重新檢查", p.run_security_check), ("目前狀態都是正常的", p.reset_security_baseline)):
+            b = tk.Label(bar, text=text, fg="#1f2430", bg=ACCENT, font=(FONT, 9, "bold"), padx=8, pady=2,
+                         cursor="hand2")
+            b.pack(side="left", padx=(0, 6))
+            b.bind("<Button-1>", lambda e, f=cmd: f())
+        if sec.checked_at:
+            self.label(self.body, f"上次檢查：{time.strftime('%m/%d %H:%M', time.localtime(sec.checked_at))}"
+                       "　小晶只會提醒，不會幫你改任何設定", "#6b7387", 8, row=r + 1, column=0, columnspan=3,
+                       pady=(4, 0))
 
     # 排行
     def build_rank(self, s):
@@ -877,6 +930,9 @@ class Pet(Actor):
         self.buddy, self.meet_cooldown, self.last_bump = None, time.time() + 5, 0.0
         # 其他程式的桌面小人物（例如 UsageBuddy 的小額）
         self.pals, self.pal_cooldown, self.pal_bump = PalsLink(self.art.name), {}, 0.0
+        self.security = SecurityMonitor(BASE)
+        if IS_WIN:
+            threading.Thread(target=self.security_loop, daemon=True).start()
 
         self.label.bind("<Button-3>", self.on_menu)
         self.build_menu()
@@ -1228,6 +1284,74 @@ class Pet(Actor):
             self.state, self.behavior_until = "walk", time.time() + 6
         self.root.after(4500, walk_away)
 
+    # ----------------------------------------------------------------- 資安
+    def security_loop(self):
+        """背景：開啟 15 秒後先檢查一次；之後變化每 60 秒、基本防護每 30 分鐘"""
+        time.sleep(15)
+        last_basic = 0.0
+        while True:
+            try:
+                if time.time() - last_basic >= 1800:
+                    last_basic = time.time()
+                    checks = self.security.run_basic()
+                    self.q.put(lambda c=checks: self.security_basic_done(c, manual=False))
+                for ev in self.security.check_changes():
+                    self.q.put(lambda e=ev: self.security_event(e))
+            except Exception:
+                traceback.print_exc()
+            time.sleep(60)
+
+    def run_security_check(self):
+        if self.security.running:
+            return
+        self.say("幫你檢查防火牆、防毒和更新……", 3000)
+
+        def work():
+            try:
+                checks = self.security.run_basic()
+                self.q.put(lambda: self.security_basic_done(checks, manual=True))
+            except Exception:
+                traceback.print_exc()
+        threading.Thread(target=work, daemon=True).start()
+
+    def security_basic_done(self, checks, manual):
+        bad = [c for c in checks if c["ok"] is False]
+        if not bad:
+            if manual:
+                self.happy_until = time.time() + 1.4
+                self.say("防火牆、防毒、更新都正常，很安全！", 5000, on_click=lambda: self.open_card("security"))
+            return
+        shown = False
+        for c in bad:
+            if manual or self.alert("sec_" + c["key"], f"{c['alert']}！\n點這裡看怎麼處理。", cooldown=6 * 3600,
+                                    tab="advice"):
+                shown = True
+                if manual:
+                    break
+        if manual:
+            self.notify("發現 " + "、".join(c["name"] for c in bad) + " 需要注意。\n點這裡看怎麼處理。", 9000,
+                        tab="advice")
+        if shown:
+            self.do_action("stand", 5, "shield")
+
+    def security_event(self, ev):
+        k, n, d = ev["kind"], ev["name"], ev["detail"]
+        if k == "startup":
+            text = f"多了一個開機自動啟動的程式：\n{n}\n是你剛裝的嗎？不認得的話要小心喔。"
+        elif k == "net":
+            text = f"第一次看到「{n}」連上網路\n（連到 {d}）。是你認得的程式嗎？"
+        else:
+            text = f"「{n}」開放了連接埠 {d}，\n在等外部連進來。是你認得的程式嗎？"
+        self.do_action("stand", 5, "shield")
+        self.notify(text, 12000, tab="security")
+        self.buddy_reply(["我也幫你盯著！", "小心一點比較好～"], 2500)
+
+    def reset_security_baseline(self):
+        def work():
+            self.security.reset_baseline()
+            self.q.put(lambda: self.say("好！現在的開機程式和連網程式都當成正常的，\n之後有新的出現我再告訴你。", 5000))
+        threading.Thread(target=work, daemon=True).start()
+
     def buddy_reply(self, lines, delay=1500):
         b = self.buddy
         if b and lines:
@@ -1415,6 +1539,7 @@ class Pet(Actor):
         m = tk.Menu(self.root, tearoff=0, font=F)
         m.add_command(label="資訊卡", command=self.card.toggle)
         m.add_command(label="改善建議", command=lambda: self.open_card("advice"))
+        m.add_command(label="資安檢查", command=lambda: (self.run_security_check(), self.open_card("security")))
         m.add_command(label="吃資源排行", command=lambda: self.open_card("rank"))
         m.add_command(label="裝置與插拔紀錄", command=lambda: self.open_card("device"))
         m.add_separator()
@@ -1562,6 +1687,7 @@ class Pet(Actor):
             pystray.MenuItem("顯示 / 隱藏小管家", lambda: put(self.toggle_visible), default=True),
             pystray.MenuItem("資訊卡", lambda: put(lambda: self.open_card())),
             pystray.MenuItem("改善建議", lambda: put(lambda: self.open_card("advice"))),
+            pystray.MenuItem("資安檢查", lambda: put(lambda: (self.run_security_check(), self.open_card("security")))),
             pystray.MenuItem("吃資源排行", lambda: put(lambda: self.open_card("rank"))),
             pystray.MenuItem("硬碟測速……", lambda: put(lambda: self.open_card("disk"))),
             pystray.MenuItem("檢查錯誤紀錄", lambda: put(lambda: (self.run_errlog_check(), self.open_card("log")))),
