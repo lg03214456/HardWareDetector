@@ -1,0 +1,8 @@
+# 不需要放進 Git 的檔案
+__pycache__/
+*.pyc
+reports/
+pet_error.log
+settings.json
+*.bak*
+Claude outputs/
