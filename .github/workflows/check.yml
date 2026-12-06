@@ -1,0 +1,36 @@
+# 每次推送到 GitHub 時自動檢查程式有沒有語法錯誤、沒用到的變數或打錯的名稱
+# 結果在 GitHub 專案頁的「Actions」分頁；失敗時 GitHub 會寄信通知
+name: 程式檢查
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 取得完整提交紀錄，才能檢查每一筆的作者 Email
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 個人資訊掃描（Email、IP、MAC、電腦名稱、使用者路徑、金鑰、密碼）
+        run: python tools/privacy_scan.py
+      - name: 安裝套件（照 requirements.lock，雜湊值不符就失敗）
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install pyflakes pip-audit
+      - name: 漏洞檢查（鎖定的套件版本有沒有已公開的安全漏洞）
+        run: python -m pip_audit -r requirements.lock --require-hashes --disable-pip
+      - name: 語法檢查（每個檔案都能被 Python 讀懂）
+        run: python -m compileall -q .
+      - name: 靜態檢查（找出打錯的名稱、沒用到的匯入）
+        run: python -m pyflakes .
+      - name: 載入檢查（確認主要模組能正常匯入）
+        run: python -c "import paths, dialogue, advice, critter, monitor, pals, security, disktest, hwdetect; print('ok')"
