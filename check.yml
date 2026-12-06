@@ -14,9 +14,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 取得完整提交紀錄，才能檢查每一筆的作者 Email
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 個人資訊掃描（Email、IP、MAC、電腦名稱、使用者路徑、金鑰、密碼）
+        run: python tools/privacy_scan.py
       - name: 安裝套件（照 requirements.lock，雜湊值不符就失敗）
         run: |
           python -m pip install --upgrade pip

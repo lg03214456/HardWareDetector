@@ -472,9 +472,27 @@ Windows 本身不提供 CPU 溫度，要另外裝兩個東西。不裝也不影�
 
 PawnIO 會開啟它自己的解除安裝程式，照畫面按下一步即可。移除後要**重新開機**，驅動程式才會完全卸載；重開機後再執行一次這個工具，確認沒有殘留。
 
+## 發布新版本（打 Tag 自動發布）
+
+推送 `v` 開頭的標籤（例如 `v1.8`）時，GitHub 會自動跑 `.github/workflows/release.yml`：
+
+| 步驟 | 做什麼 | 失敗時 |
+|---|---|---|
+| 1. 個人資訊掃描 | 檢查所有檔案和提交紀錄有沒有 Email、IP、MAC、電腦名稱、使用者路徑、金鑰、密碼 | **停止，不會發布** |
+| 2. 套件檢查 | 照 `requirements.lock` 安裝並比對雜湊值，再掃描已知漏洞 | 停止 |
+| 3. 程式檢查 | 語法錯誤、打錯的名稱 | 停止 |
+| 4. 打包 | 打包 `HardwareBuddy.exe`，附上 `README.md`、`PERMISSIONS.md`（權限與資料說明）、`THIRD_PARTY_LICENSES.txt`（第三方套件授權全文） | 停止 |
+| 5. 發布 | 在 GitHub 專案頁的「**Releases**」建立新版本，附上壓縮檔，發布說明裡會列出權限摘要、通過的檢查、套件授權表 | — |
+
+- **怎麼觸發**：在 Sourcetree 打標籤，推送時勾選「推送所有標籤」。
+- **看結果**：GitHub 專案頁的「Actions」看進度，完成後到「Releases」下載。
+- **個人資訊掃描抓錯了**（例如說明文件裡的範例 IP）：把那個值加進 `tools/privacy_allowlist.txt`，一行一個。
+- **自己先檢查**：在專案資料夾執行 `python tools/privacy_scan.py`，發布前先確認。
+- 掃描結果只會顯示頭尾幾個字，避免檢查紀錄本身又把資料公開出去。
+
 ## GitHub 自動檢查
 
-每次推送到 GitHub，都會自動檢查程式有沒有語法錯誤、打錯的名稱或沒用到的匯入，設定檔在 `.github/workflows/check.yml`。
+每次推送到 GitHub，都會自動做個人資訊掃描、套件漏洞掃描，並檢查程式有沒有語法錯誤、打錯的名稱或沒用到的匯入，設定檔在 `.github/workflows/check.yml`。
 
 - **看結果**：GitHub 專案頁的「**Actions**」分頁，綠色勾勾代表通過，紅色叉叉代表有問題。
 - **失敗時**：GitHub 會寄信通知你。點進去可以看到是哪個檔案、哪一行出錯，貼給 Claude 就能修。
@@ -497,6 +515,10 @@ PawnIO 會開啟它自己的解除安裝程式，照畫面按下一步即可。�
 | `build_exe.bat` | 一鍵打包成 .exe |
 | `requirements.txt` | 套件可接受的版本範圍 |
 | `requirements.lock` | 實際安裝的確切版本與雜湊值（自動產生，不要手動改） |
+| `PERMISSIONS.md` | 權限與資料說明：會讀取、寫入什麼，連到哪裡 |
+| `tools/privacy_scan.py` | 個人資訊掃描 |
+| `tools/privacy_allowlist.txt` | 個人資訊掃描的例外清單 |
+| `tools/collect_licenses.py`、`tools/make_release_notes.py` | 發布時產生授權清單和發布說明 |
 | `start_lhm.bat` | 用系統管理員身分開啟 LibreHardwareMonitor |
 | `remove_temperature_tools.bat` | 一鍵移除溫度工具和它們留下的設定（會先問你） |
 | `settings.json` | 位置、角色等設定，存在 `%APPDATA%\HardwareBuddy\` |
