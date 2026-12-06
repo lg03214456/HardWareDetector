@@ -1,0 +1,65 @@
+# 推送 v 開頭的標籤（例如 v1.8）時自動執行：
+#   1. 個人資訊掃描（有發現就停止，不會發布）
+#   2. 套件完整性與漏洞掃描
+#   3. 程式檢查
+#   4. 打包 HardwareBuddy.exe，附上權限說明與第三方套件授權清單
+#   5. 發布到 GitHub 專案頁的「Releases」
+name: 發布新版本
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write   # 建立 Release 需要；其他權限都沒有開
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 取得完整提交紀錄，才能檢查每一筆的作者 Email
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 1. 個人資訊掃描
+        run: python tools/privacy_scan.py
+
+      - name: 2. 安裝套件（照 requirements.lock，雜湊值不符就失敗）
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install pyflakes pip-audit "pyinstaller>=6,<7"
+
+      - name: 2. 套件漏洞掃描
+        run: python -m pip_audit -r requirements.lock --require-hashes --disable-pip
+
+      - name: 3. 程式檢查
+        run: |
+          python -m compileall -q .
+          python -m pyflakes .
+
+      - name: 4. 打包 exe
+        run: |
+          python -c "from critter import CritterArt; CritterArt('.', (0,0,0)).tray_frame('stand',0,False).resize((256,256)).save('icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          python -m PyInstaller --noconfirm --clean --windowed --name HardwareBuddy --icon icon.ico pet.py
+
+      - name: 4. 加入說明文件與第三方套件授權清單
+        shell: pwsh
+        run: |
+          $d = "dist/HardwareBuddy"
+          Copy-Item README.md, PERMISSIONS.md $d
+          New-Item -ItemType Directory -Force "$d/skins/custom" | Out-Null
+          Copy-Item skins/custom/README.txt "$d/skins/custom/"
+          python tools/collect_licenses.py "$d/THIRD_PARTY_LICENSES.txt" licenses.md psutil pillow pystray six
+          Compress-Archive -Path "$d/*" -DestinationPath "HardwareBuddy-${{ github.ref_name }}-windows.zip"
+          python tools/make_release_notes.py "${{ github.ref_name }}" licenses.md release_notes.md
+
+      - name: 5. 發布到 Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          files: HardwareBuddy-${{ github.ref_name }}-windows.zip
+          body_path: release_notes.md
