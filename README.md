@@ -8,8 +8,8 @@
 
 | 項目 | 用途 | 怎麼裝 | 風險 |
 |---|---|---|---|
-| **Python 3.8 以上** | 執行小晶 | python.org 下載，或 `winget install -e --id Python.Python.3.13` | 低：官方來源 |
-| **psutil、pillow、pystray** | 讀取系統資訊、畫角色、系統匣圖示 | `run_pet.bat` 第一次執行時自動安裝 | 低：都是廣泛使用的開源套件，從官方套件庫 PyPI 下載 |
+| **Python 3.11 以上** | 執行小晶（pillow 13 需要 3.11 以上） | python.org 下載，或 `winget install -e --id Python.Python.3.13` | 低：官方來源 |
+| **psutil、pillow、pystray** | 讀取系統資訊、畫角色、系統匣圖示 | `run_pet.bat` 第一次執行時，照 `requirements.lock` 自動安裝 | 低：廣泛使用的開源套件，鎖定確切版本並檢查官方雜湊值（見下方「套件安全」） |
 
 ### 選裝
 
@@ -29,7 +29,22 @@
 | **不要用舊版 WinRing0** | 舊版 LibreHardwareMonitor 用的 WinRing0 驅動程式有已知漏洞（CVE-2020-14979），Defender 會把它當成威脅 | 使用 LibreHardwareMonitor 0.9.6 以上，Defender 跳出 WinRing0 警告時不要加入排除清單 |
 | 網頁伺服器開放連接埠 | 設定成 `0.0.0.0` 時，如果防火牆允許，同網路的人可以讀到你的感測器資料（只能讀，不能改） | 防火牆詢問時按「取消」；可以用 `Get-NetFirewallRule -DisplayName *Libre*` 檢查有沒有不小心建立允許規則 |
 | 系統管理員權限 | LibreHardwareMonitor 用系統管理員身分執行，權限很高 | 不要用它的風扇控制、超頻等會改硬體設定的功能，只用來看數值 |
-| 套件供應鏈 | pip 套件更新時，理論上可能被植入惡意程式碼 | 只裝 `requirements.txt` 列出的三個套件；想更保險可以固定版本號 |
+| 套件供應鏈 | pip 套件更新時，理論上可能被植入惡意程式碼 | 已鎖定確切版本與雜湊值，檔案被竄改就拒絕安裝；GitHub 每次推送都會掃描已知漏洞（見下方「套件安全」） |
+
+### 套件安全
+
+小晶用到的套件有三層保護：
+
+| 檔案 / 機制 | 作用 |
+|---|---|
+| `requirements.txt` | 可以接受的**版本範圍**，例如 `pillow>=13.0,<14`：不會裝到太舊（有漏洞、缺功能）或太新（可能不相容）的版本 |
+| `requirements.lock` | 實際安裝的**確切版本 + 官方檔案的雜湊值（指紋）**。所有 bat 都照它安裝，下載的檔案只要被改過一個位元，指紋就對不上，**pip 會拒絕安裝** |
+| GitHub 漏洞掃描 | 每次推送時，用 `pip-audit` 檢查鎖定的版本有沒有已公開的漏洞，有的話「Actions」會顯示紅叉並寄信通知 |
+| Dependabot 通知（要自己打開） | GitHub 專案頁 **Settings → Code security（或 Advanced Security）→ Dependabot alerts → Enable**。套件之後被發現漏洞時，GitHub 會主動寄信 |
+
+- **套件不會自己升級**：平常重開小晶時，只要電腦上的版本跟鎖定檔一樣，就什麼都不會變。
+- **要升級套件時**：改 `requirements.txt` 的範圍，請 Claude 重新產生 `requirements.lock`，並畫出所有動作逐點比對、確認相容後才換。v1.7 就是這樣把 pillow 從 12.3.0 升到 13.0.0，修掉了 42 個已公開的漏洞。
+- **安裝失敗、出現「THESE PACKAGES DO NOT MATCH THE HASHES」**：代表下載到的檔案跟官方的不一樣，**不要硬裝**，把畫面貼給 Claude。
 
 ### 小晶本身會做什麼
 
@@ -480,6 +495,8 @@ PawnIO 會開啟它自己的解除安裝程式，照畫面按下一步即可。�
 | `disktest.py` | 硬碟讀寫測速 |
 | `hwdetect.py` | 完整硬體報告 |
 | `build_exe.bat` | 一鍵打包成 .exe |
+| `requirements.txt` | 套件可接受的版本範圍 |
+| `requirements.lock` | 實際安裝的確切版本與雜湊值（自動產生，不要手動改） |
 | `start_lhm.bat` | 用系統管理員身分開啟 LibreHardwareMonitor |
 | `remove_temperature_tools.bat` | 一鍵移除溫度工具和它們留下的設定（會先問你） |
 | `settings.json` | 位置、角色等設定，存在 `%APPDATA%\HardwareBuddy\` |
@@ -487,4 +504,4 @@ PawnIO 會開啟它自己的解除安裝程式，照畫面按下一步即可。�
 
 ## 需求
 
-Windows 10/11 與 Python 3.8 以上。完整的安裝項目和風險說明，請看最前面的「安裝清單」。
+Windows 10/11 與 Python 3.11 以上。完整的安裝項目和風險說明，請看最前面的「安裝清單」。

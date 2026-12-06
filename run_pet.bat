@@ -15,9 +15,11 @@ if not defined PY (
   exit /b
 )
 echo 檢查套件中...
-%PY% -m pip install -r requirements.txt -q --disable-pip-version-check
+rem 照 requirements.lock 安裝：版本固定，而且每個檔案都要符合官方的雜湊值（指紋），不符就拒絕安裝
+%PY% -m pip install --require-hashes -r requirements.lock -q --disable-pip-version-check
 if errorlevel 1 (
-  echo 套件安裝失敗，請檢查網路連線後再試一次。
+  echo 套件安裝失敗。可能原因：網路連線問題，或下載的檔案跟官方雜湊值不符（可能被竄改）。
+  echo 請把上面的錯誤訊息貼給 Claude。
   pause
   exit /b
 )

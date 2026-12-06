@@ -12,7 +12,8 @@ if not defined PY (
   exit /b
 )
 echo [1/3] 安裝打包工具...
-%PY% -m pip install -r requirements.txt pyinstaller -q --disable-pip-version-check
+rem 照 requirements.lock 安裝：版本固定，而且每個檔案都要符合官方的雜湊值（指紋），不符就拒絕安裝
+%PY% -m pip install --require-hashes -r requirements.lock -q --disable-pip-version-check && %PY% -m pip install pyinstaller -q --disable-pip-version-check
 if errorlevel 1 (
   echo 安裝失敗，請檢查網路連線後再試一次。
   pause

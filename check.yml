@@ -17,10 +17,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 安裝檢查工具與套件
+      - name: 安裝套件（照 requirements.lock，雜湊值不符就失敗）
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyflakes -r requirements.txt
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install pyflakes pip-audit
+      - name: 漏洞檢查（鎖定的套件版本有沒有已公開的安全漏洞）
+        run: python -m pip_audit -r requirements.lock --require-hashes --disable-pip
       - name: 語法檢查（每個檔案都能被 Python 讀懂）
         run: python -m compileall -q .
       - name: 靜態檢查（找出打錯的名稱、沒用到的匯入）
