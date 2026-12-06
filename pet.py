@@ -31,12 +31,12 @@ import dialogue
 import disktest
 from critter import CHARACTERS, CritterArt, FRAMES
 from pals import PalsLink
+from paths import BASE, DATA_DIR, FROZEN, data_path
 from security import SecurityMonitor
 from monitor import Monitor, check_error_log, fmt_bytes, fmt_speed, gb, tcp_latency
 
 IS_WIN = platform.system() == "Windows"
-BASE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS_PATH = os.path.join(BASE, "settings.json")
+SETTINGS_PATH = data_path("settings.json")
 KEY = "#ff00fe"  # 這個顏色在視窗上會變透明
 KEY_RGB = (255, 0, 254)
 FONT = "Microsoft JhengHei UI" if IS_WIN else "Noto Sans CJK TC"
@@ -54,7 +54,7 @@ TABS = [("overview", "總覽"), ("advice", "建議"), ("security", "資安"), ("
 
 # pythonw 沒有主控台，把錯誤寫進記錄檔方便除錯
 if sys.stderr is None or not hasattr(sys.stderr, "write"):
-    sys.stderr = open(os.path.join(BASE, "pet_error.log"), "a", encoding="utf-8")
+    sys.stderr = open(data_path("pet_error.log"), "a", encoding="utf-8")
 if sys.stdout is None:
     sys.stdout = sys.stderr
 
@@ -154,16 +154,6 @@ def load_settings():
     if s.get("size") not in SIZES.values():  # 舊版的大小選項，換成新的「中」
         s["size"] = SIZES["中"]
     return s
-
-
-def console_python():
-    """pythonw 沒有輸出，產生報告時改用 python.exe"""
-    exe = sys.executable
-    if exe.lower().endswith("pythonw.exe"):
-        alt = exe[:-len("pythonw.exe")] + "python.exe"
-        if os.path.exists(alt):
-            return alt
-    return exe
 
 
 def short(text, n=20):
@@ -930,7 +920,7 @@ class Pet(Actor):
         self.buddy, self.meet_cooldown, self.last_bump = None, time.time() + 5, 0.0
         # 其他程式的桌面小人物（例如 UsageBuddy 的小額）
         self.pals, self.pal_cooldown, self.pal_bump = PalsLink(self.art.name), {}, 0.0
-        self.security = SecurityMonitor(BASE)
+        self.security = SecurityMonitor(DATA_DIR)
         if IS_WIN:
             threading.Thread(target=self.security_loop, daemon=True).start()
 
@@ -949,6 +939,10 @@ class Pet(Actor):
         if IS_WIN:
             r.after(20000, lambda: self.run_errlog_check(auto=True))
         r.after(600, self.pals_step)
+        # 程式更新偵測（原始碼版才需要；exe 版要重新打包）
+        self.code_mtime, self.code_pending, self.code_notified = self.code_version(), None, None
+        if not FROZEN:
+            r.after(60000, self.check_code_update)
         if self.settings.get("buddy"):
             r.after(1500, lambda: self.set_buddy(True))
 
@@ -1419,6 +1413,10 @@ class Pet(Actor):
             if self.alert("cpu", f"抓到了！{who}\n我整理了幾個改善方法。", tab="advice"):
                 self.do_action("stand", 5, "magnify")
                 self.buddy_reply(dialogue.EVENT_REPLIES["culprit"], 2000)
+        for name, first, last, hours in self.monitor.leak_suspects()[:1]:
+            if self.alert("leak_" + name, f"「{name}」最近 {hours:.0f} 小時從 {fmt_bytes(first)} 漲到 {fmt_bytes(last)}，\n"
+                          "一直沒降下來，可能有記憶體洩漏。\n點這裡看怎麼處理。", cooldown=3 * 3600, tab="advice"):
+                self.do_action("stand", 5, "magnify")
         t = s["temp"]
         if t is not None and t >= 85:
             self.alert("temp", f"好熱！CPU 已經 {t:.0f}°C 了，\n檢查一下散熱或通風吧。", tab="advice")
@@ -1572,6 +1570,8 @@ class Pet(Actor):
         rm.add_radiobutton(label="關閉", value=0, variable=self.var_same_app, command=self.reset_same_app)
         m.add_cascade(label="休息提醒", menu=rm)
         m.add_separator()
+        m.add_command(label="打開設定資料夾", command=self.open_data_dir)
+        m.add_command(label="重新開啟", command=self.restart)
         m.add_command(label="隱藏到系統匣", command=self.hide)
         m.add_command(label="離開", command=self.quit)
         self.menu = m
@@ -1621,8 +1621,8 @@ class Pet(Actor):
 
         def work():
             try:
-                subprocess.run([console_python(), os.path.join(BASE, "hwdetect.py"), "--html"], cwd=BASE,
-                               capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                import hwdetect
+                hwdetect.write_html_report(open_after=True)
                 self.q.put(lambda: self.say("報告做好了！已經幫你打開，\n檔案在 reports 資料夾。", 6000))
             except Exception as ex:
                 err = str(ex)
@@ -1693,6 +1693,7 @@ class Pet(Actor):
             pystray.MenuItem("檢查錯誤紀錄", lambda: put(lambda: (self.run_errlog_check(), self.open_card("log")))),
             pystray.MenuItem("產生完整硬體報告", lambda: put(self.make_report)),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("重新開啟", lambda: put(self.restart)),
             pystray.MenuItem("離開", lambda: put(self.quit)),
         )
         try:
@@ -1701,6 +1702,51 @@ class Pet(Actor):
         except Exception:
             traceback.print_exc()
             self.tray = None
+
+    # ----------------------------------------------------------------- 更新偵測與重新開啟
+    @staticmethod
+    def code_version():
+        """程式資料夾裡所有 .py 檔最新的修改時間"""
+        try:
+            return max(os.path.getmtime(os.path.join(BASE, f)) for f in os.listdir(BASE) if f.endswith(".py"))
+        except (OSError, ValueError):
+            return 0.0
+
+    def check_code_update(self):
+        """每分鐘檢查一次程式有沒有被改過；連續兩次一樣（檔案寫完了）才通知，每次更新只通知一次"""
+        try:
+            v = self.code_version()
+            if v > self.code_mtime:
+                if self.code_pending == v and self.code_notified != v:
+                    self.code_notified = v
+                    self.notify("我的程式更新了，要重新開啟嗎？\n不重開的話，我會繼續用舊版。", 30000)
+                    self.bubble_click = self.restart
+                    if self.bubble_lbl:
+                        self.bubble_lbl.configure(text="我的程式更新了，要重新開啟嗎？\n（點這裡重新開啟）")
+                self.code_pending = v
+        except Exception:
+            traceback.print_exc()
+        self.root.after(60000, self.check_code_update)
+
+    def restart(self):
+        """存好設定，開一個新的自己，再關掉現在這個"""
+        self.save_settings()
+        try:
+            flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                     if IS_WIN else 0)
+            cmd = [sys.executable] if FROZEN else [sys.executable, os.path.join(BASE, "pet.py")]
+            subprocess.Popen(cmd, cwd=BASE, creationflags=flags, close_fds=True)
+        except Exception as ex:
+            traceback.print_exc()
+            self.say(f"重新開啟失敗：{ex}\n請手動用 run_pet.bat 開啟。", 6000)
+            return
+        self.quit()
+
+    def open_data_dir(self):
+        if IS_WIN:
+            os.startfile(DATA_DIR)
+        else:
+            self.say(f"設定資料夾在：\n{DATA_DIR}", 6000)
 
     def quit(self):
         self.save_settings()

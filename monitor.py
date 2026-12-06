@@ -6,6 +6,7 @@
   每 15 秒：吃資源排行（打開「排行」分頁時改成每 3 秒）
   每 5 秒：網路是否連得上
   每 60 秒：磁碟空間
+  每 10 分鐘：記錄各程式的記憶體（記憶體洩漏偵測）
   Windows 另外：
     ・常駐 PowerShell 每 15 秒讀 GPU 使用率、溫度（需 LibreHardwareMonitor）、USB 裝置清單
     ・每 2 秒讀登錄檔，偵測耳機孔 / 麥克風 / 音訊裝置插拔
@@ -36,10 +37,15 @@ while ($true) {
          Where-Object { $_.Name -like '*engtype_3D' }
   if ($eng) { $g = [math]::Min(100, [math]::Round((($eng | Measure-Object UtilizationPercentage -Sum).Sum), 1)) }
   $t = $null
-  $s = Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor |
-       Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'CPU Package|Tctl|Tdie|Core Average' } |
-       Select-Object -First 1
-  if ($s) { $t = [math]::Round($s.Value, 1) }
+  # 只看 CPU 的溫度感測器；優先用整顆 CPU 的溫度，名稱對不上時取最高的那個
+  $cpuT = @(Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor |
+            Where-Object { $_.SensorType -eq 'Temperature' -and $_.Value -gt 0 -and
+                           $_.Identifier -match '/(intelcpu|amdcpu|cpu)/' })
+  if ($cpuT.Count -gt 0) {
+    $s = $cpuT | Where-Object { $_.Name -match 'Package|Tctl|Tdie|Core Average|Core Max' } | Select-Object -First 1
+    if (-not $s) { $s = $cpuT | Sort-Object Value -Descending | Select-Object -First 1 }
+    $t = [math]::Round($s.Value, 1)
+  }
   $u = @(Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB%'" |
          ForEach-Object { @{ n = $_.Name; id = $_.PNPDeviceID } })
   $json = @{ gpu = $g; temp = $t; usb = $u } | ConvertTo-Json -Compress -Depth 3
@@ -69,6 +75,40 @@ Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $since; Id = 41
 """
 ERR_LABEL = {41: "意外斷電或當機重開", 6008: "上次沒有正常關機", 1001: "藍屏（系統當機）",
              7: "硬碟有壞軌", 51: "硬碟讀寫錯誤", 153: "硬碟讀寫重試"}
+
+
+# 記憶體洩漏偵測的門檻
+LEAK_SAMPLE_SEC = 600            # 每 10 分鐘記錄一次
+LEAK_KEEP = 36                   # 最多保留 6 小時
+LEAK_MIN_SAMPLES = 13            # 至少觀察 2 小時
+LEAK_MIN_GROW = 300 * 1024 ** 2  # 至少漲了 300 MB
+LEAK_MIN_RATE = 100 * 1024 ** 2  # 平均每小時至少漲 100 MB
+LEAK_IGNORE = {"System", "Registry", "Memory Compression", "MemCompression", "Secure System", "vmmem", "vmmemWSL"}
+
+
+LHM_URL = "http://127.0.0.1:8085/data.json"
+
+
+def cpu_temp_from_lhm_json(tree):
+    """從 LibreHardwareMonitor 的 data.json 找 CPU 溫度"""
+    found = []
+
+    def walk(node):
+        sid = str(node.get("SensorId") or "")
+        val = str(node.get("Value") or "")
+        if "/temperature/" in sid and re.match(r"^/(intelcpu|amdcpu|cpu)/", sid):
+            m = re.search(r"-?\d+(?:[.,]\d+)?", val)
+            if m:
+                v = float(m.group().replace(",", "."))
+                if v > 0:
+                    found.append((str(node.get("Text") or ""), v))
+        for ch in node.get("Children") or []:
+            walk(ch)
+    walk(tree)
+    if not found:
+        return None
+    best = [v for n, v in found if re.search(r"Package|Tctl|Tdie|Core Average|Core Max", n)]
+    return round(best[0] if best else max(v for _, v in found), 1)
 
 
 def gb(n):
@@ -116,6 +156,9 @@ class Monitor:
         self._usb = None
         self._audio = None
         self.mem_hist = []
+        self.temp_from_http = False
+        self.mem_samples = []         # 記憶體洩漏偵測：每 10 分鐘 (時間, {程式: 記憶體})
+        self._mem_all = {}
         self.fast_rank = False        # 打開「排行」分頁時設成 True
         self._removable = None        # 目前插著的隨身碟（磁碟代號）
         self._quick_usb_at = 0.0      # 上次由隨身碟快速偵測通報的時間
@@ -127,6 +170,7 @@ class Monitor:
         if IS_WIN:
             threading.Thread(target=self._ps_loop, daemon=True).start()
             threading.Thread(target=self._audio_loop, daemon=True).start()
+            threading.Thread(target=self._lhm_http_loop, daemon=True).start()
 
     def stop(self):
         self._stop.set()
@@ -139,6 +183,35 @@ class Monitor:
     def snapshot(self):
         with self.lock:
             return dict(self.data)
+
+    def leak_suspects(self):
+        """記憶體只漲不降的程式 [(名稱, 開始時的記憶體, 現在的記憶體, 經過小時)]"""
+        with self.lock:
+            samples = list(self.mem_samples)
+        if len(samples) < LEAK_MIN_SAMPLES:
+            return []
+        out = []
+        for name in samples[-1][1]:
+            if name in LEAK_IGNORE:
+                continue
+            series = []  # 只看「最近連續一直開著」的那一段
+            for t, m in reversed(samples):
+                if name not in m:
+                    break
+                series.append((t, m[name]))
+            series.reverse()
+            if len(series) < LEAK_MIN_SAMPLES:
+                continue
+            (t0, first), (t1, last) = series[0], series[-1]
+            hours = (t1 - t0) / 3600
+            grow = last - first
+            if hours <= 0 or grow < LEAK_MIN_GROW or grow / hours < LEAK_MIN_RATE:
+                continue
+            drops = sum(1 for (_, a), (_, b) in zip(series, series[1:]) if b < a * 0.95)
+            peak = max(v for _, v in series)
+            if drops <= 1 and last >= peak * 0.95:  # 幾乎沒降過，而且現在就在最高點附近
+                out.append((name, first, last, hours))
+        return sorted(out, key=lambda x: -(x[2] - x[1]))
 
     def avg_mem(self, seconds):
         with self.lock:
@@ -205,6 +278,7 @@ class Monitor:
         for pid in list(self._procs):
             if pid not in seen:
                 del self._procs[pid]
+        self._mem_all = mem
         top_cpu = sorted(cpu.items(), key=lambda kv: -kv[1])[:5]
         top_mem = sorted(mem.items(), key=lambda kv: -kv[1])[:5]
         return top_cpu, top_mem
@@ -212,6 +286,7 @@ class Monitor:
     def _loop(self):
         psutil.cpu_percent(None)
         last, last_t, last_disk, last_rank = psutil.net_io_counters(), time.time(), 0.0, 0.0
+        last_sample = 0.0
         while not self._stop.wait(1):
             try:
                 cpu = psutil.cpu_percent(None)
@@ -239,6 +314,11 @@ class Monitor:
                     del self.mem_hist[:-600]
                 if int(t) % 2 == 0:
                     self._check_removable()
+                if t - last_sample >= LEAK_SAMPLE_SEC and self._mem_all:
+                    last_sample = t
+                    with self.lock:
+                        self.mem_samples.append((t, dict(self._mem_all)))
+                        del self.mem_samples[:-LEAK_KEEP]
             except Exception:
                 pass
 
@@ -338,10 +418,31 @@ class Monitor:
                     continue
                 with self.lock:
                     self.data["gpu"] = j.get("gpu")
-                    self.data["temp"] = j.get("temp")
+                    if j.get("temp") is not None or not self.temp_from_http:
+                        self.data["temp"] = j.get("temp")
+                        self.temp_from_http = False
                 self._handle_usb(j.get("usb"))
         except Exception:
             pass
+
+    # ------------------------------------------------------------ 溫度備用管道：LibreHardwareMonitor 的本機網頁伺服器
+    def _lhm_http_loop(self):
+        """讀不到 WMI 時，改讀 http://127.0.0.1:8085/data.json（需在 LibreHardwareMonitor 開啟 Remote Web Server）"""
+        import urllib.request
+        while not self._stop.wait(15):
+            with self.lock:
+                if self.data.get("temp") is not None and not self.temp_from_http:
+                    continue  # WMI 已經讀得到，不需要備用管道
+            t = None
+            try:
+                with urllib.request.urlopen(LHM_URL, timeout=3) as r:
+                    t = cpu_temp_from_lhm_json(json.loads(r.read().decode("utf-8", "replace")))
+            except Exception:
+                t = None
+            with self.lock:
+                self.temp_from_http = t is not None
+                if t is not None:
+                    self.data["temp"] = t
 
     # ------------------------------------------------------------ 音訊裝置（耳機孔、麥克風）
     @staticmethod

@@ -26,7 +26,10 @@ except ImportError:
     sys.exit(1)
 
 IS_WIN = platform.system() == "Windows"
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+try:  # 報告位置：原始碼版在專案的 reports\，exe 版在 %APPDATA%\HardwareBuddy\reports\
+    from paths import REPORT_DIR
+except ImportError:
+    REPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 WARNINGS = []  # 檢測過程中發現的問題
 
 
@@ -320,6 +323,21 @@ def build_html(sections, generated):
 </main></body></html>"""
 
 
+def write_html_report(open_after=True):
+    """產生 HTML 報告並回傳路徑（給小晶在程式裡直接呼叫，不用另外開 Python）"""
+    WARNINGS.clear()
+    sections = run_all()
+    now = datetime.datetime.now()
+    out_dir = REPORT_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"report_{now.strftime('%Y%m%d_%H%M%S')}.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(build_html(sections, now.strftime("%Y-%m-%d %H:%M:%S")))
+    if IS_WIN and open_after:
+        os.startfile(path)
+    return path
+
+
 def main():
     if IS_WIN:
         try:
@@ -338,7 +356,7 @@ def main():
 
     now = datetime.datetime.now()
     stamp = now.strftime("%Y%m%d_%H%M%S")
-    out_dir = os.path.join(BASE_DIR, "reports")
+    out_dir = REPORT_DIR
     if args.html or args.json:
         os.makedirs(out_dir, exist_ok=True)
     if args.json:

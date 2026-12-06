@@ -7,3 +7,7 @@ settings.json
 *.bak*
 Claude outputs/
 security_baseline.json
+build/
+dist/
+*.spec
+icon.ico

@@ -457,8 +457,14 @@ class CritterArt:
         self.key_rgb = key_rgb
         self.character = character if character in DRAWERS else "xiaojing"
         self.custom = {}
-        skin = os.path.join(base_dir, "skins", "custom")
-        if os.path.isfile(os.path.join(skin, "walk_0.png")):
+        dirs = [os.path.join(base_dir, "skins", "custom")]
+        try:
+            import paths
+            dirs = paths.skin_dirs() + dirs
+        except ImportError:
+            pass
+        skin = next((d for d in dirs if os.path.isfile(os.path.join(d, "walk_0.png"))), None)
+        if skin:
             for st in STATES:
                 files = sorted(glob.glob(os.path.join(skin, f"{st}_*.png")))
                 if files:

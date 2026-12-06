@@ -72,6 +72,17 @@ def build(s, monitor, errlog=None, battery_health=None, security=None):
                         steps=["同時開的程式和分頁少一點",
                                "如果電腦可以擴充，加到 16 GB 會順很多（可以用「產生完整硬體報告」看有幾個空插槽）"]))
 
+    # ---- 記憶體洩漏（只漲不降的程式）
+    for name, first, last, hours in monitor.leak_suspects()[:2]:
+        steps = [f"存好資料後，把「{name}」關掉再重新開啟，記憶體就會回到正常",
+                 f"更新「{name}」到最新版，很多洩漏問題新版會修掉"]
+        if name.lower() in BROWSERS:
+            steps.insert(1, "瀏覽器的話，也可以檢查是不是某個擴充功能或分頁一直在吃記憶體（Shift+Esc 開瀏覽器的工作管理員）")
+        steps.append("重開後還是一直漲的話，可以回報給這個程式的開發者")
+        out.append(dict(level="tip", title=f"「{name}」可能有記憶體洩漏",
+                        why=f"最近 {hours:.1f} 小時從 {_size(first)} 一路漲到 {_size(last)}，幾乎沒有降下來過。",
+                        steps=steps))
+
     # ---- CPU 偏高
     cpu_avg = monitor.avg_cpu(60)
     if cpu_avg >= CPU_HIGH:
