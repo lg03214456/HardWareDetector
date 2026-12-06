@@ -19,6 +19,17 @@ MY_ID = "hardware"
 DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~/.config"), "DesktopPals")
 
 
+MAX_FILE = 64 * 1024   # 其他小人物的檔案超過這個大小就不讀
+MAX_TEXT = 60          # 對方傳來的名字、台詞最多幾個字
+
+
+def _clean(text, default):
+    """對方傳來的文字：去掉控制字元、限制長度（資料夾任何程式都能寫，不能完全信任）"""
+    t = "".join(ch for ch in str(text or "") if ch.isprintable() or ch == "\n").strip()
+    t = "\n".join(t.splitlines()[:3])
+    return (t[:MAX_TEXT] + "…" if len(t) > MAX_TEXT else t) or default
+
+
 def _ms():
     return int(time.time() * 1000)
 
@@ -55,6 +66,8 @@ class PalsLink:
             if not fn.lower().endswith(".json") or fn.lower() == MY_ID + ".json":
                 continue
             try:
+                if os.path.getsize(os.path.join(DIR, fn)) > MAX_FILE:
+                    continue
                 with open(os.path.join(DIR, fn), encoding="utf-8-sig") as f:
                     o = json.load(f)
                 if now - float(o.get("ts") or 0) > 5000:
@@ -81,7 +94,7 @@ class PalsLink:
             if ts <= self.last_greet_in or now - ts > 10000:
                 continue
             self.last_greet_in = ts
-            return g.get("reply") or "嗨～", o.get("name") or "朋友", float(o["x"]) + float(o["w"]) / 2
+            return _clean(g.get("reply"), "嗨～"), _clean(o.get("name"), "朋友"), float(o["x"]) + float(o["w"]) / 2
         return None
 
     def remove(self):

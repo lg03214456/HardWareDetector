@@ -90,21 +90,29 @@ LHM_URL = "http://127.0.0.1:8085/data.json"
 
 
 def cpu_temp_from_lhm_json(tree):
-    """從 LibreHardwareMonitor 的 data.json 找 CPU 溫度"""
+    """從 LibreHardwareMonitor 的 data.json 找 CPU 溫度（欄位名稱不同的版本也盡量相容）"""
     found = []
+    cpu_word = re.compile(r"cpu|intel|core i\d|ryzen|amd ", re.I)
 
-    def walk(node):
+    def walk(node, in_cpu):
+        text = str(node.get("Text") or "")
         sid = str(node.get("SensorId") or "")
+        img = str(node.get("ImageURL") or "")
+        here_cpu = in_cpu or bool(re.match(r"^/(intelcpu|amdcpu|cpu)/", sid)) or "cpu" in img.lower() \
+            or (bool(cpu_word.search(text)) and bool(node.get("Children")))
         val = str(node.get("Value") or "")
-        if "/temperature/" in sid and re.match(r"^/(intelcpu|amdcpu|cpu)/", sid):
+        is_temp = "/temperature/" in sid or str(node.get("Type") or "") == "Temperature" or "°C" in val
+        if is_temp and here_cpu and not node.get("Children"):
             m = re.search(r"-?\d+(?:[.,]\d+)?", val)
             if m:
                 v = float(m.group().replace(",", "."))
                 if v > 0:
-                    found.append((str(node.get("Text") or ""), v))
+                    found.append((text, v))
         for ch in node.get("Children") or []:
-            walk(ch)
-    walk(tree)
+            walk(ch, here_cpu)
+    for top in tree.get("Children") or []:  # 第一層是電腦本身，不算 CPU
+        for hw in top.get("Children") or []:
+            walk(hw, False)
     if not found:
         return None
     best = [v for n, v in found if re.search(r"Package|Tctl|Tdie|Core Average|Core Max", n)]
@@ -436,7 +444,7 @@ class Monitor:
             t = None
             try:
                 with urllib.request.urlopen(LHM_URL, timeout=3) as r:
-                    t = cpu_temp_from_lhm_json(json.loads(r.read().decode("utf-8", "replace")))
+                    t = cpu_temp_from_lhm_json(json.loads(r.read(4 * 1024 * 1024).decode("utf-8", "replace")))
             except Exception:
                 t = None
             with self.lock:

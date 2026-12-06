@@ -1224,8 +1224,7 @@ class Pet(Actor):
             if self.visible:
                 s = self.monitor.snapshot()
                 free = self.is_free() and not self.card.win
-                self.pals.write(self.x, self.y, self.size, self.size, free, self.state,
-                                cpu=round(s["cpu"]), mem=round(s["mem"]))
+                self.pals.write(self.x, self.y, self.size, self.size, free, self.state)
                 others = self.pals.others()
                 g = self.pals.poll_greeting(others)
                 if g:  # 對方先跟我打招呼
