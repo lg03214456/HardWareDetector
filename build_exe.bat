@@ -20,6 +20,10 @@ if errorlevel 1 (
 )
 echo [2/3] 產生程式圖示...
 %PY% -c "from critter import CritterArt; CritterArt('.', (0,0,0)).tray_frame('stand',0,False).resize((256,256)).save('icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+echo 關閉正在執行的 HardwareBuddy.exe（避免檔案被佔用）...
+taskkill /im HardwareBuddy.exe >nul 2>&1
+timeout /t 3 /nobreak >nul
+taskkill /im HardwareBuddy.exe /f >nul 2>&1
 echo [3/3] 打包中，大約 1～3 分鐘...
 %PY% -m PyInstaller --noconfirm --clean --windowed --name HardwareBuddy --icon icon.ico pet.py
 if errorlevel 1 (
@@ -32,5 +36,6 @@ copy /y "skins\custom\README.txt" "dist\HardwareBuddy\skins\custom\" >nul
 echo.
 echo 完成！程式在 dist\HardwareBuddy\HardwareBuddy.exe
 echo 要給別人用的話，把整個 dist\HardwareBuddy 資料夾壓縮起來傳過去即可。
-explorer "dist\HardwareBuddy"
+echo 正在啟動新版小晶...
+start "" "dist\HardwareBuddy\HardwareBuddy.exe"
 pause

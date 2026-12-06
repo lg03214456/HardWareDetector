@@ -53,8 +53,14 @@ TABS = [("overview", "總覽"), ("advice", "建議"), ("security", "資安"), ("
         ("log", "紀錄"), ("device", "裝置")]
 
 # pythonw 沒有主控台，把錯誤寫進記錄檔方便除錯
+LOG_PATH = data_path("pet_error.log")
+try:  # 錯誤記錄超過 1 MB 就換新檔，舊的留一份 pet_error.old.log
+    if os.path.getsize(LOG_PATH) > 1024 * 1024:
+        os.replace(LOG_PATH, data_path("pet_error.old.log"))
+except OSError:
+    pass
 if sys.stderr is None or not hasattr(sys.stderr, "write"):
-    sys.stderr = open(data_path("pet_error.log"), "a", encoding="utf-8")
+    sys.stderr = open(LOG_PATH, "a", encoding="utf-8")
 if sys.stdout is None:
     sys.stdout = sys.stderr
 
@@ -142,6 +148,74 @@ def foreground_app():
     except (psutil.Error, ValueError):
         return None
     return name[:-4] if name.lower().endswith(".exe") else name
+
+
+# --------------------------------------------------------------------------- 只允許開一隻
+SHOW_FLAG = data_path("show.request")  # 第二隻啟動時留下這個檔案，請第一隻跳出來
+_MUTEX = []
+
+
+def acquire_single_instance(wait=False):
+    """用 Windows 的具名 Mutex 確保同時只有一隻小晶；重新開啟時最多等 10 秒讓舊的關掉"""
+    if not IS_WIN:
+        return True
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    deadline = time.time() + (10 if wait else 0)
+    while True:
+        h = k32.CreateMutexW(None, False, "Local\\HardwareBuddySingleton")
+        already = ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+        if h and not already:
+            _MUTEX.append(h)  # 程式結束前都要留著
+            return True
+        if h:
+            k32.CloseHandle(h)
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.3)
+
+
+# --------------------------------------------------------------------------- 開機自動啟動
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "HardwareBuddy"
+
+
+def autostart_command():
+    """開機時要執行的指令（原始碼版用 pythonw，不會跳黑色視窗）"""
+    if FROZEN:
+        return f'"{sys.executable}"'
+    exe = sys.executable
+    if exe.lower().endswith("python.exe"):
+        alt = exe[:-len("python.exe")] + "pythonw.exe"
+        if os.path.exists(alt):
+            exe = alt
+    return f'"{exe}" "{os.path.join(BASE, "pet.py")}"'
+
+
+def autostart_enabled():
+    if not IS_WIN:
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return bool(winreg.QueryValueEx(k, RUN_NAME)[0])
+    except OSError:
+        return False
+
+
+def set_autostart(on):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_NAME)
+            except FileNotFoundError:
+                pass
 
 
 def load_settings():
@@ -933,6 +1007,7 @@ class Pet(Actor):
 
         r.after(50, self.tick)
         r.after(100, self.poll_queue)
+        r.after(1000, self.check_show_request)
         r.after(900, lambda: self.say(dialogue.greeting(self.art.name) + "\n點我看狀態，右鍵有更多功能。", 7000))
         self.timed_done, self.active_since, self.last_time_check = set(), time.time(), 0.0
         self.fg_app, self.fg_since, self.fg_seen = None, time.time(), time.time()  # 同一個程式用多久
@@ -1532,6 +1607,7 @@ class Pet(Actor):
         self.var_buddy = tk.BooleanVar(value=False)
         self.var_meet = tk.StringVar(value=self.settings.get("meet", "普通"))
         self.var_same_app = tk.IntVar(value=int(self.settings.get("same_app_min", 45)))
+        self.var_autostart = tk.BooleanVar(value=autostart_enabled())
         F = (FONT, 10)
         m = tk.Menu(self.root, tearoff=0, font=F)
         m.add_command(label="資訊卡", command=self.card.toggle)
@@ -1568,6 +1644,8 @@ class Pet(Actor):
                                command=self.reset_same_app)
         rm.add_radiobutton(label="關閉", value=0, variable=self.var_same_app, command=self.reset_same_app)
         m.add_cascade(label="休息提醒", menu=rm)
+        if IS_WIN:
+            m.add_checkbutton(label="開機自動啟動", variable=self.var_autostart, command=self.toggle_autostart)
         m.add_separator()
         m.add_command(label="打開設定資料夾", command=self.open_data_dir)
         m.add_command(label="重新開啟", command=self.restart)
@@ -1734,12 +1812,35 @@ class Pet(Actor):
             flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                      if IS_WIN else 0)
             cmd = [sys.executable] if FROZEN else [sys.executable, os.path.join(BASE, "pet.py")]
+            cmd.append("--restart")  # 新的會等舊的關掉再接手
             subprocess.Popen(cmd, cwd=BASE, creationflags=flags, close_fds=True)
         except Exception as ex:
             traceback.print_exc()
             self.say(f"重新開啟失敗：{ex}\n請手動用 run_pet.bat 開啟。", 6000)
             return
         self.quit()
+
+    def check_show_request(self):
+        """有人又開了一次小晶：第二隻會自己結束，這隻跳出來打招呼"""
+        try:
+            if os.path.exists(SHOW_FLAG):
+                os.remove(SHOW_FLAG)
+                self.show()
+                self.happy_until = time.time() + 1.4
+                self.say("我已經在這裡囉！", 3000)
+        except OSError:
+            pass
+        self.root.after(1000, self.check_show_request)
+
+    def toggle_autostart(self):
+        on = self.var_autostart.get()
+        try:
+            set_autostart(on)
+        except OSError as ex:
+            self.var_autostart.set(not on)
+            self.say(f"設定開機自動啟動失敗：{ex}", 5000)
+            return
+        self.say("好！以後開機我就會自動出現。" if on else "好，開機時不會自動出現了。", 3500)
 
     def open_data_dir(self):
         if IS_WIN:
@@ -1763,4 +1864,16 @@ class Pet(Actor):
 
 
 if __name__ == "__main__":
+    if not acquire_single_instance(wait="--restart" in sys.argv):
+        try:  # 已經有一隻了：請它跳出來，這隻直接結束
+            open(SHOW_FLAG, "w").close()
+        except OSError:
+            pass
+        sys.exit(0)
+    # 開機自動啟動的路徑跟現在不同（例如專案搬家了）就自動更新
+    if IS_WIN and autostart_enabled():
+        try:
+            set_autostart(True)
+        except OSError:
+            pass
     Pet().run()

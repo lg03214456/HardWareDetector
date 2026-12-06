@@ -11,3 +11,6 @@ build/
 dist/
 *.spec
 icon.ico
+# custom skin images stay on this computer only (any format), keep only the README
+skins/custom/*
+!skins/custom/README.txt

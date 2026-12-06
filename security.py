@@ -28,6 +28,7 @@ import psutil
 
 IS_WIN = platform.system() == "Windows"
 LEARN_SECONDS = 30 * 60
+SELF_STARTUP = {"HardwareBuddy"}  # 小晶自己的開機啟動項目，不用提醒
 SIG_MAX_DAYS = 7        # 病毒碼超過幾天沒更新算過期
 UPDATE_MAX_DAYS = 45    # 超過幾天沒裝 Windows 更新算太久
 
@@ -308,8 +309,8 @@ class SecurityMonitor:
                 for k, v in cur.items():
                     if k not in self.base["startup"]:
                         self.base["startup"][k] = v
-                        if not learning:
-                            name = k.rsplit("\\", 1)[-1]
+                        name = k.rsplit("\\", 1)[-1]
+                        if not learning and name not in SELF_STARTUP:
                             events.append(dict(kind="startup", name=name, detail=v))
                             self._log(f"新的開機啟動程式：{name}")
                 for k in [k for k in self.base["startup"] if k not in cur]:
