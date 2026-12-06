@@ -45,6 +45,7 @@ CARD_BG2 = "#2a3040"
 MUTED = "#9aa4b8"
 ACCENT = "#ffd27a"
 SIZES = {"小": 100, "中": 130, "大": 170}
+IDLE_UPLOAD_BPS = 1024 * 1024  # 閒置時上傳超過每秒 1 MB、持續 1 分鐘就提醒
 # 相遇頻率：(冷卻秒數, 距離倍數)。距離倍數 × 角色寬度以內就算相遇
 MEET_LEVELS = {"少": (120, 0.9), "普通": (45, 1.1), "多": (20, 1.4)}
 DEFAULTS = {"size": 130, "wander": True, "topmost": True, "x": None, "y": None, "character": "xiaojing",
@@ -484,8 +485,11 @@ class InfoCard:
         self.label(self.body, "最耗記憶體", ACCENT, 10, True, row=6, column=0, columnspan=3, pady=(8, 0))
         for i in range(5):
             self.bar_row(f"m{i}", 7 + i, "", 90)
-        self.label(self.body, "每 3 秒更新；同名程式會合併計算", "#6b7387", 8, row=12, column=0, columnspan=3,
-                   pady=(6, 0))
+        self.label(self.body, "連網最多的程式", ACCENT, 10, True, row=12, column=0, columnspan=3, pady=(8, 0))
+        for i in range(5):
+            self.bar_row(f"n{i}", 13 + i, "", 90)
+        self.label(self.body, "打開這頁時每 3 秒更新；同名程式會合併計算\n連網只看連線數和對方位址，不看傳輸內容", "#6b7387", 8,
+                   row=18, column=0, columnspan=3, pady=(6, 0))
 
     def update_rank(self, s):
         total = s["mem_total"] or 1
@@ -501,6 +505,17 @@ class InfoCard:
                 else:
                     self.names[key].configure(text="")
                     self.set_bar(key, None, "")
+        nets = s.get("top_net") or []
+        top = max((k for _, k, _ in nets), default=1)
+        for i in range(5):
+            key = f"n{i}"
+            if i < len(nets):
+                name, k, ip = nets[i]
+                self.names[key].configure(text=short(name, 18), fg="white")
+                self.set_bar(key, k / top * 100, f"{k} 條連線（{ip}）")
+            else:
+                self.names[key].configure(text="（沒有）" if i == 0 else "", fg=MUTED)
+                self.set_bar(key, None, "")
 
     # 硬碟
     def build_disk(self, s):
@@ -986,6 +1001,7 @@ class Pet(Actor):
         self.visible = True
         self.alert_last = {}
         self.last_alert_check = self.last_tray = self.last_title = 0.0
+        self.up_high_since = None  # 閒置時上傳量一直很高的開始時間
         # 測速 / 錯誤紀錄狀態
         self.speedtest_pct, self.speed_results = 0, {}
         self.errlog, self.errlog_checked, self.errlog_running = None, 0.0, False
@@ -1481,6 +1497,18 @@ class Pet(Actor):
             if self.alert("mem", f"記憶體用了 {s['mem']:.0f}%……我快喘不過氣了。{who}\n我整理了幾個改善方法。",
                           tab="advice"):
                 self.do_action("stand", 5, "magnify")
+        # 你沒在用電腦（閒置 5 分鐘以上），上傳卻一直很大 → 可能有程式在偷偷傳資料
+        if IS_WIN and s["up"] >= IDLE_UPLOAD_BPS and self.idle_seconds() >= 300:
+            self.up_high_since = self.up_high_since or time.time()
+            if time.time() - self.up_high_since >= 60:
+                nets = s.get("top_net") or []
+                who = "、".join(n for n, _, _ in nets[:3]) or "（看不出來）"
+                if self.alert("idle_upload", f"你不在的時候，電腦一直在上傳資料（{fmt_speed(s['up'])}）！\n"
+                              f"連網最多的是：{who}\n如果是雲端備份或更新就沒關係，不認得的話要小心。",
+                              cooldown=3600, tab="rank"):
+                    self.do_action("stand", 6, "shield")
+        else:
+            self.up_high_since = None
         if self.monitor.avg_cpu(30) >= 90:
             top = s["top_cpu"][0] if s["top_cpu"] else None
             who = f"是「{top[0]}」在吃 CPU！（{top[1]:.0f}%）" if top else "CPU 已經全速跑了 30 秒。"
@@ -1620,6 +1648,7 @@ class Pet(Actor):
         m.add_command(label="檢查錯誤紀錄", command=lambda: (self.run_errlog_check(), self.open_card("log")))
         m.add_command(label="網路延遲測試", command=self.latency_test)
         m.add_command(label="產生完整硬體報告", command=self.make_report)
+        m.add_command(label="產生完整硬體報告（隱藏個人資訊）", command=lambda: self.make_report(anonymize=True))
         m.add_separator()
         m.add_checkbutton(label="自由走動", variable=self.var_wander, command=self.save_settings)
         m.add_checkbutton(label="永遠在最上層", variable=self.var_top, command=self.apply_topmost)
@@ -1693,13 +1722,13 @@ class Pet(Actor):
             self.card.switch(self.card.tab)
         self.say(f"換我上場了！我是{self.art.name}。", 4000)
 
-    def make_report(self):
+    def make_report(self, anonymize=False):
         self.say("報告產生中，大約 10～20 秒……", 4000)
 
         def work():
             try:
                 import hwdetect
-                hwdetect.write_html_report(open_after=True)
+                hwdetect.write_html_report(open_after=True, anonymize=anonymize)
                 self.q.put(lambda: self.say("報告做好了！已經幫你打開，\n檔案在 reports 資料夾。", 6000))
             except Exception as ex:
                 err = str(ex)

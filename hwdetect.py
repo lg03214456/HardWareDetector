@@ -267,7 +267,31 @@ def print_report(sections):
         print("  ✔ 沒有發現明顯問題")
 
 
-def build_html(sections, generated):
+HIDDEN = "（已隱藏）"
+
+
+def anonymize(sections):
+    """隱藏電腦名稱、IP、MAC，方便把報告分享給別人"""
+    import copy
+    import re
+    out = copy.deepcopy(sections)
+    host = socket.gethostname()
+    ip_re = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+    mac_re = re.compile(r"\b(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}\b")
+
+    def clean(v):
+        v = str(v)
+        if host:
+            v = v.replace(host, HIDDEN)
+        return mac_re.sub(HIDDEN, ip_re.sub(HIDDEN, v))
+
+    for sec in out:
+        sec["items"] = {k: (HIDDEN if k == "電腦名稱" else clean(v)) for k, v in sec["items"].items()}
+        sec["tables"] = [(cap, headers, [[clean(c) for c in row] for row in rows]) for cap, headers, rows in sec["tables"]]
+    return out
+
+
+def build_html(sections, generated, anonymized=False):
     e = html.escape
     parts = []
     for sec in sections:
@@ -293,7 +317,7 @@ def build_html(sections, generated):
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>硬體檢測報告 - {e(socket.gethostname())}</title>
+<title>硬體檢測報告 - {e(HIDDEN if anonymized else socket.gethostname())}</title>
 <style>
   body {{ font-family: "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif; background:#f4f5f7;
          color:#1f2328; margin:0; padding:32px 16px; }}
@@ -316,23 +340,26 @@ def build_html(sections, generated):
   .warn ul {{ margin:8px 0 0; padding-left:20px; }}
 </style></head><body><main>
 <h1>硬體檢測報告</h1>
-<div class="muted">{e(socket.gethostname())}　·　產生時間 {e(generated)}</div>
+<div class="muted">{e(HIDDEN if anonymized else socket.gethostname())}　·　產生時間 {e(generated)}{'　·　已隱藏電腦名稱、IP、MAC' if anonymized else ''}</div>
 {summary}
 {''.join(parts)}
 <p class="muted" style="text-align:center;margin-top:24px">HardWareDetector</p>
 </main></body></html>"""
 
 
-def write_html_report(open_after=True):
-    """產生 HTML 報告並回傳路徑（給小晶在程式裡直接呼叫，不用另外開 Python）"""
+def write_html_report(open_after=True, anonymize=False):
+    """產生 HTML 報告並回傳路徑（給小晶在程式裡直接呼叫）；anonymize=True 會隱藏電腦名稱、IP、MAC"""
     WARNINGS.clear()
     sections = run_all()
+    if anonymize:
+        sections = globals()["anonymize"](sections)
     now = datetime.datetime.now()
     out_dir = REPORT_DIR
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, f"report_{now.strftime('%Y%m%d_%H%M%S')}.html")
+    suffix = "_anon" if anonymize else ""
+    path = os.path.join(out_dir, f"report_{now.strftime('%Y%m%d_%H%M%S')}{suffix}.html")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(build_html(sections, now.strftime("%Y-%m-%d %H:%M:%S")))
+        f.write(build_html(sections, now.strftime("%Y-%m-%d %H:%M:%S"), anonymized=anonymize))
     if IS_WIN and open_after:
         os.startfile(path)
     return path
@@ -348,10 +375,13 @@ def main():
     ap = argparse.ArgumentParser(description="HardWareDetector 硬體檢測小工具")
     ap.add_argument("--html", action="store_true", help="輸出 HTML 報告並自動打開")
     ap.add_argument("--json", action="store_true", help="輸出 JSON 檔")
+    ap.add_argument("--anon", action="store_true", help="隱藏電腦名稱、IP、MAC（方便分享）")
     args = ap.parse_args()
 
     print("正在檢測硬體，大約需要 5～20 秒……")
     sections = run_all()
+    if args.anon:
+        sections = anonymize(sections)
     print_report(sections)
 
     now = datetime.datetime.now()
@@ -368,7 +398,7 @@ def main():
     if args.html:
         path = os.path.join(out_dir, f"report_{stamp}.html")
         with open(path, "w", encoding="utf-8") as f:
-            f.write(build_html(sections, now.strftime("%Y-%m-%d %H:%M:%S")))
+            f.write(build_html(sections, now.strftime("%Y-%m-%d %H:%M:%S"), anonymized=args.anon))
         print(f"\nHTML 報告已輸出：{path}")
         if IS_WIN:
             os.startfile(path)

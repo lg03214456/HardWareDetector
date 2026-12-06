@@ -153,7 +153,7 @@ class Monitor:
         self.lock = threading.Lock()
         self.data = dict(cpu=0.0, mem=0.0, mem_used=0, mem_total=0, up=0.0, down=0.0,
                          gpu=None, temp=None, battery=None, plugged=None, disks=[],
-                         top_cpu=[], top_mem=[], online=True, offline_since=None,
+                         top_cpu=[], top_mem=[], top_net=[], online=True, offline_since=None,
                          usb=[], audio=[])
         self.cpu_hist = []
         self.device_log = []  # (時間, "插入"/"拔除", 類型, 名稱)
@@ -260,6 +260,32 @@ class Monitor:
                 out.append((p.mountpoint, u.percent, gb(u.free), "removable" in p.opts))
         return out
 
+    @staticmethod
+    def _net_rank():
+        """連到網際網路最多的程式 [(名稱, 連線數, 其中一個對方位址)]，只看連線、不看內容"""
+        try:
+            conns = psutil.net_connections(kind="tcp")
+        except (psutil.AccessDenied, OSError):
+            return []
+        names, count, remote = {}, {}, {}
+        for c in conns:
+            if not c.pid or c.status != psutil.CONN_ESTABLISHED or not c.raddr:
+                continue
+            ip = c.raddr.ip
+            if ip.startswith(("127.", "10.", "192.168.", "169.254.", "fe80")) or ip == "::1":
+                continue
+            if c.pid not in names:
+                try:
+                    n = psutil.Process(c.pid).name()
+                    names[c.pid] = n[:-4] if n.lower().endswith(".exe") else n
+                except psutil.Error:
+                    names[c.pid] = None
+            n = names[c.pid]
+            if n:
+                count[n] = count.get(n, 0) + 1
+                remote.setdefault(n, ip)
+        return [(n, k, remote[n]) for n, k in sorted(count.items(), key=lambda kv: -kv[1])[:5]]
+
     def _rank(self):
         ncpu = psutil.cpu_count() or 1
         cpu, mem, seen = {}, {}, set()
@@ -313,6 +339,7 @@ class Monitor:
                     last_disk = t
                 if t - last_rank >= (3 if self.fast_rank else 15):
                     upd["top_cpu"], upd["top_mem"] = self._rank()
+                    upd["top_net"] = self._net_rank()
                     last_rank = t
                 with self.lock:
                     self.data.update(upd)
