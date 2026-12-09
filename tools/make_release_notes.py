@@ -8,6 +8,13 @@ import os
 import re
 import sys
 
+# GitHub 的 Windows 主機預設用 cp1252 輸出，印中文或 ✔ 會直接當掉，所以強制改成 UTF-8
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

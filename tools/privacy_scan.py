@@ -22,6 +22,13 @@ import re
 import subprocess
 import sys
 
+# GitHub 的 Windows 主機預設用 cp1252 輸出，印中文或 ✔ 會直接當掉，所以強制改成 UTF-8
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWLIST_FILE = os.path.join(ROOT, "tools", "privacy_allowlist.txt")
 SKIP_EXT = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".exe", ".dll", ".pyd", ".zip", ".lock"}
@@ -54,7 +61,7 @@ def load_allowlist():
 
 def tracked_files():
     try:
-        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
         return [f for f in out.splitlines() if f]
     except (OSError, subprocess.CalledProcessError):  # 沒有 Git 就掃整個資料夾
         files = []
@@ -105,7 +112,7 @@ def scan_commits():
     """所有提交的作者與提交者 Email 都必須是 GitHub noreply 地址"""
     try:
         out = subprocess.run(["git", "log", "--all", "--format=%h%x09%ae%x09%ce"], cwd=ROOT,
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
     bad = []
