@@ -13,6 +13,10 @@ on:
 permissions:
   contents: write   # 建立 Release 需要；其他權限都沒有開
 
+env:
+  PYTHONUTF8: "1"            # GitHub 的 Windows 主機預設不是 UTF-8，印中文會出錯
+  PYTHONIOENCODING: utf-8
+  
 jobs:
   release:
     runs-on: windows-latest
