@@ -8,7 +8,11 @@ on:
 
 permissions:
   contents: read
-
+  
+env:
+  PYTHONUTF8: "1"            # GitHub 的 Windows 主機預設不是 UTF-8，印中文會出錯
+  PYTHONIOENCODING: utf-8
+  
 jobs:
   check:
     runs-on: windows-latest
