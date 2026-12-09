@@ -1,4 +1,4 @@
-# 推送 v 開頭的標籤（例如 v1.8）時自動執行：
+# 推送 v 開頭的標籤（例如 v1.10）時自動執行：
 #   1. 個人資訊掃描（有發現就停止，不會發布）
 #   2. 套件完整性與漏洞掃描
 #   3. 程式檢查
@@ -16,18 +16,18 @@ permissions:
 env:
   PYTHONUTF8: "1"            # GitHub 的 Windows 主機預設不是 UTF-8，印中文會出錯
   PYTHONIOENCODING: utf-8
-  
+
 jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0   # 取得完整提交紀錄，才能檢查每一筆的作者 Email
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: 1. 個人資訊掃描
         run: python tools/privacy_scan.py
@@ -39,7 +39,7 @@ jobs:
           python -m pip install pyflakes pip-audit "pyinstaller>=6,<7"
 
       - name: 2. 套件漏洞掃描
-        run: python -m pip_audit -r requirements.lock --require-hashes --disable-pip
+        run: python -m pip_audit -r requirements.lock --require-hashes --disable-pip --progress-spinner off
 
       - name: 3. 程式檢查
         run: |
