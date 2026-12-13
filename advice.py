@@ -14,6 +14,8 @@ import time
 
 import psutil
 
+import hwhealth
+
 # 門檻
 MEM_HIGH = 85          # 記憶體 % 以上算偏高
 MEM_SMALL_GB = 8.5     # 總記憶體小於這個值，又經常偏高 → 建議加記憶體
@@ -48,7 +50,7 @@ SECURITY_STEPS = {
 }
 
 
-def build(s, monitor, errlog=None, battery_health=None, security=None):
+def build(s, monitor, errlog=None, battery_health=None, security=None, health=None):
     """回傳建議清單（最重要的排前面）"""
     out = []
     top_mem, top_cpu = s.get("top_mem") or [], s.get("top_cpu") or []
@@ -130,6 +132,10 @@ def build(s, monitor, errlog=None, battery_health=None, security=None):
         out.append(dict(level="warn" if disk_err else "tip",
                         title="最近 7 天有異常紀錄：" + "、".join(f"{k} {v} 次" for k, v in kinds.items()),
                         why="偶爾一次通常沒關係；經常發生代表硬體或驅動可能有問題。", steps=steps))
+
+    # ---- 硬體健康（硬碟健康度 / SSD 壽命、螢幕更新率、記憶體速度）：規則寫在 hwhealth.problems()
+    for _, level, title, why, steps in hwhealth.problems(health):
+        out.append(dict(level=level, title=title, why=why, steps=steps))
 
     # ---- 電池
     if battery_health is not None and battery_health < BATTERY_HEALTH:
