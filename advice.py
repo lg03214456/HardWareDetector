@@ -24,6 +24,10 @@ DISK_FULL = 90         # 磁碟使用 % 以上
 TEMP_HOT = 80          # CPU 溫度 °C 以上
 UPTIME_DAYS = 7        # 連續開機幾天以上建議重開機
 BATTERY_HEALTH = 80    # 電池健康度 % 以下
+THROTTLE_PERF = 70     # CPU 忙碌時，時脈低於基本時脈的 % 算降頻
+GPU_HOT = 85           # 顯示卡溫度 °C 以上
+SLOW_LINK = 100        # 有線網路 Mbps 以下
+WEAK_WIFI = 35         # Wi-Fi 訊號 % 以下
 
 BROWSERS = ("chrome", "msedge", "firefox", "opera", "brave", "vivaldi")
 
@@ -47,10 +51,15 @@ SECURITY_STEPS = {
     "update": ["「設定」→「Windows Update」→「檢查更新」", "如果有暫停更新，記得恢復"],
     "reboot": ["存好檔案後，選「重新啟動」（不是關機），更新才會完成"],
     "uac": ["按 Windows 鍵搜尋「變更使用者帳戶控制設定」", "把滑桿調回預設的第二格，可以擋下程式偷偷取得系統權限"],
+    "lhm_port": ["如果不需要溫度：在 LibreHardwareMonitor 取消勾選「Options → Remote Web Server → Run」",
+                 "需要溫度的話，用系統管理員身分開啟 PowerShell，執行：\n"
+                 "New-NetFirewallRule -DisplayName 'LibreHardwareMonitor 8085 只給本機用' -Direction Inbound "
+                 "-Protocol TCP -LocalPort 8085 -Action Block",
+                 "這條規則只擋其他電腦，小晶在本機讀溫度不受影響；之後用 remove_temperature_tools.bat 可以一起移除"],
 }
 
 
-def build(s, monitor, errlog=None, battery_health=None, security=None, health=None):
+def build(s, monitor, errlog=None, battery_health=None, security=None, health=None, extra=None):
     """回傳建議清單（最重要的排前面）"""
     out = []
     top_mem, top_cpu = s.get("top_mem") or [], s.get("top_cpu") or []
@@ -133,9 +142,42 @@ def build(s, monitor, errlog=None, battery_health=None, security=None, health=No
                         title="最近 7 天有異常紀錄：" + "、".join(f"{k} {v} 次" for k, v in kinds.items()),
                         why="偶爾一次通常沒關係；經常發生代表硬體或驅動可能有問題。", steps=steps))
 
-    # ---- 硬體健康（硬碟健康度 / SSD 壽命、螢幕更新率、記憶體速度）：規則寫在 hwhealth.problems()
-    for _, level, title, why, steps in hwhealth.problems(health):
+    # ---- 硬體健康（硬碟、螢幕更新率、記憶體速度、驅動程式、開機時間）：規則寫在 hwhealth.problems()
+    # ---- extra：C 槽預估（history.forecast_problem）、藍牙電量（hwhealth.bluetooth_problems）
+    for _, level, title, why, steps in hwhealth.problems(health) + list(extra or []):
         out.append(dict(level=level, title=title, why=why, steps=steps))
+
+    # ---- CPU 降頻
+    perf = monitor.avg_perf(60) if hasattr(monitor, "avg_perf") else None
+    if perf is not None and perf < THROTTLE_PERF and monitor.avg_cpu(60) >= CPU_HIGH and s.get("plugged") is not False:
+        out.append(dict(level="warn", title=f"CPU 降頻了：很忙的時候只跑到基本時脈的 {perf:.0f}%",
+                        why="CPU 太熱或供電不夠時，會自動降速保護自己，電腦就會變慢。",
+                        steps=["清一下機殼、筆電出風口的灰塵，確認風扇有在轉",
+                               "筆電放在硬桌面上，不要放在棉被或腿上擋住通風",
+                               "「設定」→「系統」→「電源」→ 電源模式改成「平衡」或「最佳效能」",
+                               "筆電要用原廠變壓器，瓦數不夠也會降頻"]))
+    # ---- 顯示卡溫度
+    g = s.get("gpu_temp")
+    if g is not None and g >= GPU_HOT:
+        out.append(dict(level="warn", title=f"顯示卡 {g:.0f}°C，偏熱",
+                        why="顯示卡長時間高溫會降頻、縮短壽命。",
+                        steps=["確認機殼通風，顯示卡風扇沒有被線材擋住", "清顯示卡散熱片的灰塵",
+                               "玩遊戲時可以限制最高 FPS，降低負載"]))
+    # ---- 網路線速度、Wi-Fi 訊號
+    for name, kind, speed in s.get("links") or []:
+        if kind == "wired" and 0 < speed <= SLOW_LINK:
+            out.append(dict(level="tip", title=f"有線網路只連到 {speed} Mbps",
+                            why=f"「{name}」的連線速度比一般的 1000 Mbps 慢很多，網速會被卡住。",
+                            steps=["換一條 Cat5e 或 Cat6 的網路線（線上印的字可以看出規格）",
+                                   "重新插緊網路線兩端，或換一個路由器的孔",
+                                   "如果用的是 USB 網路卡，有些本來就只支援 100 Mbps"]))
+    w = s.get("wifi")
+    if w and w["signal"] < WEAK_WIFI:
+        out.append(dict(level="tip", title=f"Wi-Fi 訊號只有 {w['signal']}%",
+                        why="訊號太弱時網路會變慢、斷斷續續。",
+                        steps=["靠近路由器一點，或移開中間的障礙物（牆、金屬、微波爐）",
+                               "路由器有 5 GHz 和 2.4 GHz 時：近距離用 5 GHz，隔牆用 2.4 GHz",
+                               "家裡比較大的話，可以考慮 Mesh 或訊號延伸器"]))
 
     # ---- 電池
     if battery_health is not None and battery_health < BATTERY_HEALTH:

@@ -20,7 +20,7 @@ IDLE_UPLOAD_BPS = 1024 * 1024  # 閒置時上傳超過每秒 1 MB、持續 1 分
 # 相遇頻率：(冷卻秒數, 距離倍數)。距離倍數 × 角色寬度以內就算相遇
 MEET_LEVELS = {"少": (120, 0.9), "普通": (45, 1.1), "多": (20, 1.4)}
 DEFAULTS = {"size": 130, "wander": True, "topmost": True, "x": None, "y": None, "character": "xiaojing",
-            "meet": "普通", "same_app_min": 45}
+            "meet": "普通", "same_app_min": 45, "auto_quiet": True, "dnd_until": 0}
 
 
 def load_settings():

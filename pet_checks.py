@@ -11,6 +11,7 @@ import traceback
 
 import dialogue
 import disktest
+import history
 import hwhealth
 from common import IDLE_UPLOAD_BPS, IS_WIN
 from monitor import check_error_log, fmt_bytes, fmt_speed, tcp_latency
@@ -18,6 +19,11 @@ from paths import BASE
 from winsys import idle_seconds
 
 HEALTH_EVERY = 6 * 3600  # 硬體健康檢查的間隔（秒）
+BT_EVERY = 15 * 60       # 藍牙電量檢查的間隔（秒）
+THROTTLE_PERF = 70       # 時脈表現低於基本時脈的 % 算降頻
+GPU_HOT = 85             # 顯示卡 °C 以上提醒
+SLOW_LINK = 100          # 有線網路 Mbps 以下提醒
+WEAK_WIFI = 35           # Wi-Fi 訊號 % 以下（持續 3 分鐘）提醒
 
 
 class ChecksMixin:
@@ -126,6 +132,50 @@ class ChecksMixin:
                            cooldown=3600 * 6, tab="advice")
         if s["battery"] is not None and not s["plugged"] and s["battery"] <= 20:
             self.alert("bat", f"電池只剩 {s['battery']:.0f}%，記得插電！", cooldown=900)
+        # CPU 很忙、時脈卻掉到基本時脈的 70% 以下 → 過熱或供電不足降頻（用電池時本來就會降速，不算）
+        perf = self.monitor.avg_perf(60)
+        if perf is not None and perf < THROTTLE_PERF and self.monitor.avg_cpu(60) >= 80 and s["plugged"] is not False:
+            hot = f"（CPU {s['temp']:.0f}°C）" if s["temp"] is not None else ""
+            if self.alert("throttle", f"CPU 很忙，時脈卻只剩基本時脈的 {perf:.0f}%{hot}，\n可能是過熱降頻了。點這裡看怎麼處理。",
+                          cooldown=3 * 3600, tab="advice"):
+                self.do_action("pant", 5)
+        g = s.get("gpu_temp")
+        if g is not None and g >= GPU_HOT:
+            self.alert("gpu_temp", f"顯示卡 {g:.0f}°C，有點燙！\n檢查一下機殼通風和顯示卡風扇吧。", cooldown=3600, tab="advice")
+        for name, kind, speed in s.get("links") or []:
+            if kind == "wired" and 0 < speed <= SLOW_LINK:
+                self.alert("link_" + name, f"有線網路只連到 {speed} Mbps，\n可能是網路線老舊或沒插緊。點這裡看怎麼處理。",
+                           cooldown=24 * 3600, tab="advice")
+        w = s.get("wifi")
+        if w and w["signal"] < WEAK_WIFI:
+            self.wifi_weak_since = getattr(self, "wifi_weak_since", None) or time.time()
+            if time.time() - self.wifi_weak_since >= 180:
+                self.alert("wifi", f"Wi-Fi 訊號只剩 {w['signal']}%，網路可能會不穩。\n點這裡看怎麼改善。",
+                           cooldown=2 * 3600, tab="advice")
+        else:
+            self.wifi_weak_since = None
+        if time.time() - getattr(self, "last_forecast", 0) >= 3600:
+            self.last_forecast = time.time()
+            for k, _, title, _, _ in history.forecast_problem(self.history.disk_forecast()):
+                self.alert(k, title + "。\n點這裡看怎麼清出空間。", cooldown=24 * 3600, tab="advice")
+
+    # ----------------------------------------------------------------- 藍牙裝置電量
+    def bluetooth_loop(self):
+        """每 15 分鐘讀一次藍牙裝置電量；電腦沒有會回報電量的藍牙裝置時，改成每小時看一次"""
+        time.sleep(45)
+        while True:
+            try:
+                devs = hwhealth.read_bluetooth()
+            except Exception:
+                traceback.print_exc()
+                devs = []
+            self.q.put(lambda d=devs: self._bluetooth_done(d))
+            time.sleep(BT_EVERY if devs else 3600)
+
+    def _bluetooth_done(self, devs):
+        self.bluetooth = devs
+        for k, _, title, _, _ in hwhealth.bluetooth_problems(devs):
+            self.alert(k, title + "，記得充電！", cooldown=6 * 3600, tab="device")
 
     # ----------------------------------------------------------------- 硬體健康（硬碟、螢幕更新率、記憶體速度）
     def health_loop(self):

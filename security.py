@@ -6,6 +6,7 @@
   ・防毒：Windows 資訊安全中心回報的防毒軟體是否啟用、病毒碼是否最新
   ・Windows Update：上次安裝更新是幾天前、是否有更新在等重新開機
   ・使用者帳戶控制（UAC）是否開啟
+  ・LibreHardwareMonitor 的溫度網頁伺服器（8085）是不是只有本機連得到
 
 【變化監控】每 60 秒檢查一次，跟「基準」比較，多了新東西就通報
   ・開機自動啟動的程式（登錄檔 Run / RunOnce、啟動資料夾）
@@ -46,7 +47,10 @@ $av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProd
         ForEach-Object { @{ n = $_.displayName; s = [int]$_.productState } })
 $hf = Get-HotFix | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1
 $last = $(if ($hf) { $hf.InstalledOn.ToString('yyyy-MM-dd') })
-$json = @{ fw = $fw; mp = $mp; av = $av; upd = $last } | ConvertTo-Json -Depth 4 -Compress
+# 有沒有擋住外部連到 8085（LibreHardwareMonitor 網頁伺服器）的防火牆規則
+$lhm = @(Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True |
+         Get-NetFirewallPortFilter | Where-Object { @($_.LocalPort) -contains '8085' }).Count -gt 0
+$json = @{ fw = $fw; mp = $mp; av = $av; upd = $last; lhm_block = $lhm } | ConvertTo-Json -Depth 4 -Compress
 [regex]::Replace($json, '[^\x00-\x7F]', { param($x) '\u{0:x4}' -f [int][char]$x.Value })
 """
 
@@ -87,6 +91,20 @@ def _reg_exists(root, path):
 
 
 # --------------------------------------------------------------------------- 基本防護狀態
+LHM_PORT = 8085
+
+
+def lhm_port_exposed():
+    """8085 有在監聽嗎？None = 沒有在監聽、False = 只聽本機、True = 所有網路介面都聽得到"""
+    try:
+        conns = psutil.net_connections(kind="tcp")
+    except (psutil.AccessDenied, OSError):
+        return None
+    addrs = [c.laddr.ip for c in conns if c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == LHM_PORT]
+    if not addrs:
+        return None
+    return any(ip not in ("127.0.0.1", "::1") for ip in addrs)
+
 def basic_checks():
     """回傳 [{key, name, ok(True/False/None), detail, alert}]；ok=None 代表讀不到"""
     if not IS_WIN:
@@ -155,6 +173,19 @@ def basic_checks():
                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"):
         out.append(dict(key="reboot", name="待重新開機", ok=False, detail="有更新安裝好了，要重新開機才會生效",
                         alert="有 Windows 更新在等重新開機"))
+
+    # LibreHardwareMonitor 的網頁伺服器（8085）：只有本機連得到才安全
+    exposed = lhm_port_exposed()
+    if exposed is not None:
+        if not exposed:
+            out.append(dict(key="lhm_port", name="溫度伺服器", ok=True, detail="8085 只有這台電腦連得到", alert=""))
+        elif d.get("lhm_block"):
+            out.append(dict(key="lhm_port", name="溫度伺服器", ok=True, detail="8085 對外開放，但防火牆已擋住外部連線",
+                            alert=""))
+        else:
+            out.append(dict(key="lhm_port", name="溫度伺服器", ok=False,
+                            detail="8085 對區網開放，同一個網路的人可能看得到你的硬體資訊",
+                            alert="LibreHardwareMonitor 的網頁伺服器對區網開放"))
 
     # UAC
     lua = _reg(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA")

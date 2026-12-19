@@ -1,9 +1,11 @@
-# 推送 v 開頭的標籤（例如 v1.10）時自動執行：
+# 推送 v 開頭的標籤（例如 v1.12）時自動執行：
 #   1. 個人資訊掃描（有發現就停止，不會發布）
-#   2. 套件完整性與漏洞掃描
+#   2. 套件完整性與漏洞掃描（程式用的套件和打包工具都鎖定雜湊值）
 #   3. 程式檢查
 #   4. 打包 HardwareBuddy.exe，附上權限說明與第三方套件授權清單
-#   5. 發布到 GitHub 專案頁的「Releases」
+#   5. 產生 SHA256 檢查碼和建置來源證明，讓下載的人確認檔案是這裡建出來、沒有被換掉
+#   6. 發布到 GitHub 專案頁的「Releases」
+# 用到的外部動作都固定在某個版本的提交編號（SHA），就算對方的版本標籤被人改掉也不會受影響
 name: 發布新版本
 
 on:
@@ -11,35 +13,40 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write   # 建立 Release 需要；其他權限都沒有開
+  contents: write       # 建立 Release
+  id-token: write       # 產生建置來源證明
+  attestations: write   # 產生建置來源證明
 
 env:
   PYTHONUTF8: "1"            # GitHub 的 Windows 主機預設不是 UTF-8，印中文會出錯
   PYTHONIOENCODING: utf-8
+  TAG: ${{ github.ref_name }}  # 標籤名稱透過環境變數傳進指令，避免標籤名稱被當成指令執行
 
 jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
-          fetch-depth: 0   # 取得完整提交紀錄，才能檢查每一筆的作者 Email
+          fetch-depth: 0              # 取得完整提交紀錄，才能檢查每一筆的作者 Email
+          persist-credentials: false  # 不把 GitHub 權杖留在工作資料夾
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: "3.13"
 
       - name: 1. 個人資訊掃描
         run: python tools/privacy_scan.py
 
-      - name: 2. 安裝套件（照 requirements.lock，雜湊值不符就失敗）
+      - name: 2. 安裝套件和打包工具（照 lock 檔，雜湊值不符就失敗）
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements-dev.lock
           python -m pip install --require-hashes -r requirements.lock
-          python -m pip install pyflakes pip-audit "pyinstaller>=6,<7"
 
       - name: 2. 套件漏洞掃描
-        run: python -m pip_audit -r requirements.lock --require-hashes --disable-pip --progress-spinner off
+        run: |
+          python -m pip_audit -r requirements.lock --require-hashes --disable-pip --progress-spinner off
+          python -m pip_audit -r requirements-dev.lock --require-hashes --disable-pip --progress-spinner off
 
       - name: 3. 程式檢查
         run: |
@@ -51,7 +58,7 @@ jobs:
           python -c "from critter import CritterArt; CritterArt('.', (0,0,0)).tray_frame('stand',0,False).resize((256,256)).save('icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
           python -m PyInstaller --noconfirm --clean --windowed --name HardwareBuddy --icon icon.ico pet.py
 
-      - name: 4. 加入說明文件與第三方套件授權清單
+      - name: 4. 加入說明文件與第三方套件授權清單，壓縮
         shell: pwsh
         run: |
           $d = "dist/HardwareBuddy"
@@ -59,11 +66,31 @@ jobs:
           New-Item -ItemType Directory -Force "$d/skins/custom" | Out-Null
           Copy-Item skins/custom/README.txt "$d/skins/custom/"
           python tools/collect_licenses.py "$d/THIRD_PARTY_LICENSES.txt" licenses.md psutil pillow pystray six
-          Compress-Archive -Path "$d/*" -DestinationPath "HardwareBuddy-${{ github.ref_name }}-windows.zip"
-          python tools/make_release_notes.py "${{ github.ref_name }}" licenses.md release_notes.md
+          Compress-Archive -Path "$d/*" -DestinationPath "HardwareBuddy-$env:TAG-windows.zip"
 
-      - name: 5. 發布到 Releases
-        uses: softprops/action-gh-release@v2
+      - name: 5. 產生 SHA256 檢查碼
+        shell: pwsh
+        run: |
+          $zip = "HardwareBuddy-$env:TAG-windows.zip"
+          $lines = @(
+            "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip",
+            "$((Get-FileHash dist/HardwareBuddy/HardwareBuddy.exe -Algorithm SHA256).Hash.ToLower())  HardwareBuddy.exe"
+          )
+          $lines | Set-Content SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+          python tools/make_release_notes.py "$env:TAG" licenses.md release_notes.md SHA256SUMS.txt
+
+      - name: 5. 產生建置來源證明（公開專案才能用）
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8   # v4.2.2
         with:
-          files: HardwareBuddy-${{ github.ref_name }}-windows.zip
+          subject-path: |
+            HardwareBuddy-${{ github.ref_name }}-windows.zip
+            dist/HardwareBuddy/HardwareBuddy.exe
+
+      - name: 6. 發布到 Releases
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65   # v2.6.2
+        with:
+          files: |
+            HardwareBuddy-${{ github.ref_name }}-windows.zip
+            SHA256SUMS.txt
           body_path: release_notes.md

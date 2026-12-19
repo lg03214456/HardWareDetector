@@ -42,8 +42,10 @@ from paths import BASE, DATA_DIR, FROZEN, data_path
 from pet_checks import ChecksMixin
 from pet_social import SocialMixin
 from security import SecurityMonitor
-from winsys import SHOW_FLAG, acquire_single_instance, autostart_enabled, foreground_app, idle_seconds, \
-    monitor_at, monitors, set_autostart, set_dpi_aware
+from history import History
+from settings_window import SettingsWindow
+from winsys import SHOW_FLAG, ScrubbedLog, acquire_single_instance, autostart_enabled, foreground_app, \
+    fullscreen_busy, idle_seconds, monitor_at, monitors, set_autostart, set_dpi_aware
 
 # pythonw 沒有主控台，把錯誤寫進記錄檔方便除錯
 LOG_PATH = data_path("pet_error.log")
@@ -53,7 +55,7 @@ try:  # 錯誤記錄超過 1 MB 就換新檔，舊的留一份 pet_error.old.log
 except OSError:
     pass
 if sys.stderr is None or not hasattr(sys.stderr, "write"):
-    sys.stderr = open(LOG_PATH, "a", encoding="utf-8")
+    sys.stderr = ScrubbedLog(open(LOG_PATH, "a", encoding="utf-8"))  # 使用者名稱、電腦名稱不會寫進紀錄
 if sys.stdout is None:
     sys.stdout = sys.stderr
 
@@ -80,9 +82,14 @@ class Pet(SocialMixin, ChecksMixin, Actor):
             x, y = sx, sy
         x = max(wa[0], min(x, wa[2] - self.size))
         y = max(wa[1], min(y, wa[3] - self.size))
+        self._shown, self.fs_hidden, self.fs_override = True, False, False  # 全螢幕時自動躲起來；使用者手動叫出來就不再躲
+        self.quiet_queue, self.last_quiet_check = [], 0.0
         self.init_actor(r, CritterArt(BASE, KEY_RGB, self.settings.get("character", "xiaojing")), self.size, x, y)
 
         self.visible = True
+        self.history, self.last_hist = History(data_path("history.json")), 0.0
+        self.bluetooth = []  # 藍牙裝置電量
+        self.settings_win = SettingsWindow(self)
         self.alert_last = {}
         self.last_alert_check = self.last_tray = self.last_title = 0.0
         self.up_high_since = None  # 閒置時上傳量一直很高的開始時間
@@ -107,6 +114,7 @@ class Pet(SocialMixin, ChecksMixin, Actor):
         threading.Thread(target=self.check_battery_health, daemon=True).start()
         if IS_WIN:
             threading.Thread(target=self.health_loop, daemon=True).start()
+            threading.Thread(target=self.bluetooth_loop, daemon=True).start()
 
         r.after(50, self.tick)
         r.after(100, self.poll_queue)
@@ -125,11 +133,20 @@ class Pet(SocialMixin, ChecksMixin, Actor):
             r.after(1500, lambda: self.set_buddy(True))
 
     # ----------------------------------------------------------------- 基本
+    @property
+    def visible(self):
+        """畫面上看得到（沒有被藏到系統匣，也沒有因為全螢幕自動躲起來）"""
+        return self._shown and not self.fs_hidden
+
+    @visible.setter
+    def visible(self, v):
+        self._shown = v
+
     def save_settings(self):
         self.settings.update(size=self.size, x=int(self.x), y=int(self.y), wander=self.var_wander.get(),
                              topmost=self.var_top.get(), character=self.art.character,
                              buddy=self.buddy is not None, meet=self.var_meet.get(),
-                             same_app_min=int(self.var_same_app.get()))
+                             same_app_min=int(self.var_same_app.get()), auto_quiet=self.var_auto_quiet.get())
         save_settings_file(self.settings)
 
     def poll_queue(self):
@@ -147,12 +164,22 @@ class Pet(SocialMixin, ChecksMixin, Actor):
         interval = 200
         try:
             s = self.monitor.snapshot()
+            now = time.time()
+            if now - self.last_hist >= 1:
+                self.history.add(s)
+                self.last_hist = now
+            if now - self.last_quiet_check >= 2:
+                self.last_quiet_check = now
+                self.update_quiet()
             for ev in self.monitor.pop_events():
                 self.handle_event(ev, s)
-            interval, sweat, glow = self.render(s)
-            self.check_meeting()
+            if self.visible:
+                interval, sweat, glow = self.render(s)
+                self.check_meeting()
+            else:  # 藏起來的時候不畫角色，只每秒更新一次系統匣圖示，省 CPU
+                interval, sweat = 1000, s["cpu"] >= 85 or (s["temp"] is not None and s["temp"] >= 80)
+                glow = 0 if s["cpu"] < 30 else 1 if s["cpu"] < 70 else 2
 
-            now = time.time()
             if self.tray:
                 if now - self.last_tray >= interval / 1000:
                     self.tray.icon = self.art.tray_frame(self.state, self.phase, sweat, glow, self.prop)
@@ -270,9 +297,63 @@ class Pet(SocialMixin, ChecksMixin, Actor):
             self.happy_until = time.time() + 1.6
             self.notify(f"網路回來了！剛剛斷了 {fmt_duration(ev['seconds'])}。", 6000)
 
+    # ----------------------------------------------------------------- 勿擾模式
+    def dnd_active(self):
+        until = float(self.settings.get("dnd_until") or 0)
+        return until < 0 or until > time.time()
+
+    def is_quiet(self):
+        return self.dnd_active() or self.fs_hidden
+
+    def set_dnd(self, minutes):
+        """minutes：0 = 關閉、-1 = 直到手動關閉、其他 = 幾分鐘"""
+        self.settings["dnd_until"] = -1 if minutes < 0 else (time.time() + minutes * 60 if minutes else 0)
+        self.save_settings()
+        if minutes:
+            self.say("好，我先安靜，有通知會等你忙完再說。" if minutes < 0 else
+                     f"好，接下來 {minutes // 60 if minutes >= 60 else minutes} {'小時' if minutes >= 60 else '分鐘'}我會安靜。",
+                     3500)
+        else:
+            self.update_quiet()
+            if not self.quiet_queue:
+                self.say("勿擾模式關掉了！", 3000)
+
+    def update_quiet(self):
+        """每 2 秒檢查：全螢幕程式開著就躲起來；勿擾結束時把累積的通知一次說完"""
+        auto = bool(self.settings.get("auto_quiet", True))
+        busy = auto and fullscreen_busy()
+        if not busy:
+            self.fs_override = False
+        want_hidden = busy and not self.fs_override and self._shown
+        if want_hidden and not self.fs_hidden:
+            self.fs_hidden = True
+            self.card.close()
+            for a in (self, self.buddy):
+                if a and a.bubble:
+                    a.bubble.withdraw()
+            if self.buddy:
+                self.buddy.win.withdraw()
+            self.root.withdraw()
+        elif not want_hidden and self.fs_hidden:
+            self.fs_hidden = False
+            if self._shown:
+                self._restore_windows()
+        quiet = self.is_quiet()
+        if not quiet and self.quiet_queue:
+            q, self.quiet_queue = self.quiet_queue, []
+            first_text, first_tab = q[0]
+            more = f"\n（另外還有 {len(q) - 1} 則，點「建議」分頁看看）" if len(q) > 1 else ""
+            self.root.after(1500, lambda: self.say(f"剛剛你在忙，我先幫你記下來：\n{first_text}{more}", 12000,
+                                                   on_click=lambda: self.open_card(first_tab or "advice")))
+
     # ----------------------------------------------------------------- 說話與提醒
     def notify(self, text, ms=6000, tab=None):
-        """說話；如果角色藏在系統匣，改用 Windows 通知"""
+        """說話；如果角色藏在系統匣，改用 Windows 通知；勿擾中先記下來，忙完再說"""
+        if self.is_quiet():
+            if all(t != text for t, _ in self.quiet_queue):
+                self.quiet_queue.append((text, tab))
+                del self.quiet_queue[:-5]
+            return
         if self.tray and not self.visible:
             try:
                 self.tray.notify(text.replace("\n", " "), f"{self.art.name}提醒你")
@@ -303,6 +384,7 @@ class Pet(SocialMixin, ChecksMixin, Actor):
         self.var_meet = tk.StringVar(value=self.settings.get("meet", "普通"))
         self.var_same_app = tk.IntVar(value=int(self.settings.get("same_app_min", 45)))
         self.var_autostart = tk.BooleanVar(value=autostart_enabled())
+        self.var_auto_quiet = tk.BooleanVar(value=bool(self.settings.get("auto_quiet", True)))
         F = (FONT, 10)
         m = tk.Menu(self.root, tearoff=0, font=F)
         m.add_command(label="資訊卡", command=self.card.toggle)
@@ -343,6 +425,15 @@ class Pet(SocialMixin, ChecksMixin, Actor):
         m.add_cascade(label="休息提醒", menu=rm)
         if IS_WIN:
             m.add_checkbutton(label="開機自動啟動", variable=self.var_autostart, command=self.toggle_autostart)
+        dm = tk.Menu(m, tearoff=0, font=F)
+        dm.add_command(label="安靜 1 小時", command=lambda: self.set_dnd(60))
+        dm.add_command(label="安靜到我關掉為止", command=lambda: self.set_dnd(-1))
+        dm.add_command(label="關閉勿擾", command=lambda: self.set_dnd(0))
+        dm.add_separator()
+        dm.add_checkbutton(label="全螢幕（遊戲、影片、簡報）時自動躲起來", variable=self.var_auto_quiet,
+                           command=self.save_settings)
+        m.add_cascade(label="勿擾模式", menu=dm)
+        m.add_command(label="設定……", command=self.settings_win.open)
         m.add_separator()
         m.add_command(label="打開設定資料夾", command=self.open_data_dir)
         m.add_command(label="重新開啟", command=self.restart)
@@ -407,9 +498,17 @@ class Pet(SocialMixin, ChecksMixin, Actor):
         self.root.withdraw()
 
     def show(self):
+        if self.fs_hidden:  # 全螢幕時被叫出來：這次全螢幕就不再自動躲
+            self.fs_override, self.fs_hidden = True, False
+            self._shown = True
+            self._restore_windows()
+            return
         if self.visible:
             return
         self.visible = True
+        self._restore_windows()
+
+    def _restore_windows(self):
         for w in (self.root, self.buddy.win if self.buddy else None):
             if w:
                 w.deiconify()
@@ -438,6 +537,9 @@ class Pet(SocialMixin, ChecksMixin, Actor):
             pystray.MenuItem("硬體健康檢查", lambda: put(lambda: (self.run_health_check(), self.open_card("disk")))),
             pystray.MenuItem("產生完整硬體報告", lambda: put(self.make_report)),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("勿擾 1 小時", lambda: put(lambda: self.set_dnd(60))),
+            pystray.MenuItem("關閉勿擾", lambda: put(lambda: self.set_dnd(0))),
+            pystray.MenuItem("設定……", lambda: put(self.settings_win.open)),
             pystray.MenuItem("重新開啟", lambda: put(self.restart)),
             pystray.MenuItem("離開", lambda: put(self.quit)),
         )
@@ -518,6 +620,7 @@ class Pet(SocialMixin, ChecksMixin, Actor):
 
     def quit(self):
         self.save_settings()
+        self.history.save()
         self.pals.remove()
         self.monitor.stop()
         if self.tray:

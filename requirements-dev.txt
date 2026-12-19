@@ -1,0 +1,5 @@
+# 開發與發布用的工具（不會打包進 HardwareBuddy.exe）
+# 改這裡的版本範圍後，要重新產生 requirements-dev.lock
+pyinstaller>=6,<7
+pip-audit>=2.7,<3
+pyflakes>=3,<4

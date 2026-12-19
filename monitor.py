@@ -119,6 +119,61 @@ def cpu_temp_from_lhm_json(tree):
     return round(best[0] if best else max(v for _, v in found), 1)
 
 
+def lhm_sensors(tree):
+    """從 LibreHardwareMonitor 的 data.json 讀 GPU 溫度和風扇轉速
+    回傳 dict(gpu_temp=°C 或 None, fans=[(名稱, 轉速 RPM)])"""
+    gpu_temps, fans = [], []
+    gpu_word = re.compile(r"geforce|radeon|rtx|gtx|quadro|arc\b|graphics|nvidia", re.I)
+
+    def leaves(node, group=""):
+        kids = node.get("Children") or []
+        if not kids:
+            yield node, group
+        for ch in kids:
+            yield from leaves(ch, str(node.get("Text") or "") if node.get("Children") else group)
+
+    def kind_of(hw, lv):
+        for leaf, _ in lv:
+            sid = str(leaf.get("SensorId") or "")
+            if sid.startswith("/gpu"):
+                return "gpu"
+            if re.match(r"^/(intelcpu|amdcpu|cpu)/", sid):
+                return "cpu"
+            if sid.startswith(("/lpc", "/mainboard", "/motherboard")):
+                return "board"
+        img, text = str(hw.get("ImageURL") or "").lower(), str(hw.get("Text") or "")
+        if any(k in img for k in ("nvidia", "ati.png", "amd.png", "gpu")) or gpu_word.search(text):
+            return "gpu"
+        return "cpu" if "cpu" in img else "other"
+
+    def num(v):
+        m = re.search(r"-?\d+(?:[.,]\d+)?", str(v or ""))
+        return float(m.group().replace(",", ".")) if m else None
+
+    for top in tree.get("Children") or []:  # 第一層是電腦本身
+        for hw in top.get("Children") or []:
+            lv = list(leaves(hw))
+            kind = kind_of(hw, lv)
+            hw_name = str(hw.get("Text") or "")
+            for leaf, group in lv:
+                name, val = str(leaf.get("Text") or ""), str(leaf.get("Value") or "")
+                typ = str(leaf.get("Type") or group)
+                v = num(val)
+                if v is None or v <= 0:
+                    continue
+                if kind == "gpu" and ("Temperature" in typ or "°C" in val):
+                    gpu_temps.append((name, v))
+                elif "Fan" in typ and "RPM" in val.upper() or val.upper().endswith("RPM"):
+                    prefix = {"gpu": "顯示卡", "board": "主機板"}.get(kind, hw_name if kind == "other" else "")
+                    label = name if re.search(r"gpu|cpu|pump|顯示卡", name, re.I) else f"{prefix} {name}"
+                    fans.append((label.strip(), int(v)))
+    gpu = None
+    if gpu_temps:
+        core = [v for n, v in gpu_temps if re.search(r"core|gpu$", n, re.I) and "hot" not in n.lower()]
+        gpu = round(core[0] if core else max(v for _, v in gpu_temps), 1)
+    return dict(gpu_temp=gpu, fans=fans[:6])
+
+
 def gb(n):
     return round((n or 0) / 1024 ** 3, 1)
 
@@ -154,8 +209,9 @@ class Monitor:
         self.data = dict(cpu=0.0, mem=0.0, mem_used=0, mem_total=0, up=0.0, down=0.0,
                          gpu=None, temp=None, battery=None, plugged=None, disks=[],
                          top_cpu=[], top_mem=[], top_net=[], online=True, offline_since=None,
-                         usb=[], audio=[])
+                         usb=[], audio=[], cpu_perf=None, gpu_temp=None, fans=[], links=[], wifi=None)
         self.cpu_hist = []
+        self.perf_hist = []           # CPU 時脈表現（%），降頻偵測用
         self.device_log = []  # (時間, "插入"/"拔除", 類型, 名稱)
         self._events = []
         self._stop = threading.Event()
@@ -225,6 +281,12 @@ class Monitor:
         with self.lock:
             h = self.mem_hist[-seconds:]
         return sum(h) / len(h) if len(h) >= seconds else 0.0
+
+    def avg_perf(self, seconds):
+        """最近幾秒的平均時脈表現；資料不夠或讀不到回傳 None"""
+        with self.lock:
+            h = [v for v in self.perf_hist[-seconds:] if v is not None]
+        return sum(h) / len(h) if len(h) >= seconds * 0.8 else None
 
     def avg_cpu(self, seconds):
         with self.lock:
@@ -318,8 +380,10 @@ class Monitor:
         return top_cpu, top_mem
 
     def _loop(self):
+        from perfcounter import CpuPerformance
+        perf = CpuPerformance()  # PDH 查詢要在同一個執行緒建立和讀取
         psutil.cpu_percent(None)
-        last, last_t, last_disk, last_rank = psutil.net_io_counters(), time.time(), 0.0, 0.0
+        last, last_t, last_disk, last_rank, last_net = psutil.net_io_counters(), time.time(), 0.0, 0.0, 0.0
         last_sample = 0.0
         while not self._stop.wait(1):
             try:
@@ -339,12 +403,18 @@ class Monitor:
                     last_disk = t
                 if t - last_rank >= (3 if self.fast_rank else 15):
                     upd["top_cpu"], upd["top_mem"] = self._rank()
-                    upd["top_net"] = self._net_rank()
                     last_rank = t
+                # 查所有網路連線比較耗資源：排行分頁開著時每 3 秒，平常 30 秒（閒置上傳提醒用）就夠
+                if t - last_net >= (3 if self.fast_rank else 30):
+                    upd["top_net"] = self._net_rank()
+                    last_net = t
+                upd["cpu_perf"] = perf.read()
                 with self.lock:
                     self.data.update(upd)
                     self.cpu_hist.append(cpu)
                     del self.cpu_hist[:-300]
+                    self.perf_hist.append(upd["cpu_perf"])
+                    del self.perf_hist[:-300]
                     self.mem_hist.append(vm.percent)
                     del self.mem_hist[:-600]
                 if int(t) % 2 == 0:
@@ -374,8 +444,19 @@ class Monitor:
         return False
 
     def _net_loop(self):
-        fails = 0
+        import netinfo
+        fails, n = 0, 0
         while not self._stop.wait(5):
+            if n % 2 == 0:  # 網路卡速度每 10 秒、Wi-Fi 訊號每 60 秒
+                try:
+                    lk = netinfo.links()
+                    wifi = netinfo.wifi_signal() if n % 12 == 0 and any(k == "wifi" for _, k, _ in lk) else \
+                        (self.data.get("wifi") if any(k == "wifi" for _, k, _ in lk) else None)
+                    with self.lock:
+                        self.data["links"], self.data["wifi"] = lk, wifi
+                except Exception:
+                    pass
+            n += 1
             ok = self._can_connect()
             fails = 0 if ok else fails + 1
             with self.lock:
@@ -462,19 +543,23 @@ class Monitor:
 
     # ------------------------------------------------------------ 溫度備用管道：LibreHardwareMonitor 的本機網頁伺服器
     def _lhm_http_loop(self):
-        """讀不到 WMI 時，改讀 http://127.0.0.1:8085/data.json（需在 LibreHardwareMonitor 開啟 Remote Web Server）"""
+        """讀 http://127.0.0.1:8085/data.json（LibreHardwareMonitor 的 Remote Web Server）：
+        CPU 溫度（WMI 讀不到時才用）、GPU 溫度、風扇轉速。連續連不上就改成每分鐘試一次，省資源"""
         import urllib.request
-        while not self._stop.wait(15):
-            with self.lock:
-                if self.data.get("temp") is not None and not self.temp_from_http:
-                    continue  # WMI 已經讀得到，不需要備用管道
-            t = None
+        fails = 0
+        while not self._stop.wait(15 if fails < 4 else 60):
             try:
                 with urllib.request.urlopen(LHM_URL, timeout=3) as r:
-                    t = cpu_temp_from_lhm_json(json.loads(r.read(4 * 1024 * 1024).decode("utf-8", "replace")))
+                    tree = json.loads(r.read(4 * 1024 * 1024).decode("utf-8", "replace"))
+                t, extra = cpu_temp_from_lhm_json(tree), lhm_sensors(tree)
+                fails = 0
             except Exception:
-                t = None
+                t, extra = None, dict(gpu_temp=None, fans=[])
+                fails += 1
             with self.lock:
+                self.data.update(extra)
+                if self.data.get("temp") is not None and not self.temp_from_http:
+                    continue  # WMI 已經讀得到 CPU 溫度，不需要用這裡的
                 self.temp_from_http = t is not None
                 if t is not None:
                     self.data["temp"] = t

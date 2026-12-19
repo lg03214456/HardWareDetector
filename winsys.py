@@ -186,3 +186,53 @@ def set_autostart(on):
             except FileNotFoundError:
                 pass
 
+
+
+# --------------------------------------------------------------------------- 全螢幕 / 簡報偵測（勿擾）
+def fullscreen_busy():
+    """有全螢幕程式（遊戲、影片、簡報）在前景時回傳 True。
+    用的是 Windows 決定「要不要跳通知」的同一個判斷（SHQueryUserNotificationState）"""
+    if not IS_WIN:
+        return False
+    import ctypes
+    state = ctypes.c_int(0)
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return False
+    except (AttributeError, OSError):
+        return False
+    # 2 = 全螢幕程式或簡報設定、3 = 全螢幕 Direct3D（遊戲）、4 = 簡報模式
+    return state.value in (2, 3, 4)
+
+
+# --------------------------------------------------------------------------- 錯誤紀錄去識別化
+class ScrubbedLog:
+    """寫進 pet_error.log 之前，把使用者資料夾換成 %USERPROFILE%、電腦名稱換成 %COMPUTERNAME%，
+    分享紀錄檔給別人時才不會洩漏你的帳號名稱"""
+
+    def __init__(self, stream):
+        import re
+        self.stream = stream
+        pairs = []
+        home = os.path.expanduser("~")
+        if home and home not in ("~", "/"):
+            pairs.append((home, "%USERPROFILE%"))
+        for var, label in (("USERNAME", "%USERNAME%"), ("COMPUTERNAME", "%COMPUTERNAME%")):
+            v = os.environ.get(var, "")
+            if len(v) >= 3:
+                pairs.append((v, label))
+        self._subs = [(re.compile(re.escape(a), re.I), b) for a, b in pairs]
+
+    def scrub(self, text):
+        for rx, label in self._subs:
+            text = rx.sub(label.replace("\\", "\\\\"), text)
+        return text
+
+    def write(self, text):
+        return self.stream.write(self.scrub(text))
+
+    def flush(self):
+        self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)

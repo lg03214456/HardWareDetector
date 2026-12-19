@@ -52,7 +52,7 @@ class SocialMixin:
 
     def check_meeting(self):
         b = self.buddy
-        if not b or not self.visible:
+        if not b or not self.visible or self.dnd_active():
             return
         # 主角睡著了，夥伴走過來一起睡
         if (self.state == "sleep" and b.target_x is None and not b.dragging and b.state != "sleep"
@@ -165,16 +165,16 @@ class SocialMixin:
         try:
             if self.visible:
                 s = self.monitor.snapshot()
-                free = self.is_free() and not self.card.win
+                free = self.is_free() and not self.card.win and not self.dnd_active()
                 self.pals.write(self.x, self.y, self.size, self.size, free, self.state)
                 others = self.pals.others()
                 g = self.pals.poll_greeting(others)
-                if g:  # 對方先跟我打招呼
+                if g and not self.dnd_active():  # 對方先跟我打招呼
                     reply, _, cx = g
                     self.dir = 1 if cx > self.x + self.size / 2 else -1
                     self.do_action("wave", 3)
                     self.root.after(1300, lambda: self.say(reply, 3500))
-                for o in others:
+                for o in others if not self.dnd_active() else []:
                     self.check_pal(o, s)
         except Exception:
             traceback.print_exc()

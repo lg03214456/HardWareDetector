@@ -352,7 +352,10 @@ class Buddy(Actor):
             return
         interval = 200
         try:
-            interval, _, _ = self.render(self.pet.monitor.snapshot())
+            if self.pet.visible:
+                interval, _, _ = self.render(self.pet.monitor.snapshot())
+            else:  # 主角藏起來時夥伴也一起休息，不畫圖
+                interval = 1000
         except Exception:
             traceback.print_exc()
         self.win.after(interval, self.loop)
